@@ -1,0 +1,41 @@
+diff --git a/libs/vkd3d/swapchain.c b/libs/vkd3d/swapchain.c
+index a160538..ec965a3 100644
+--- a/libs/vkd3d/swapchain.c
++++ b/libs/vkd3d/swapchain.c
+@@ -4091,7 +4091,10 @@ void dxgi_vk_swap_chain_get_latency_info(struct dxgi_vk_swap_chain *chain, D3D12
+ 
+             VK_CALL(vkGetLatencyTimingsNV(chain->queue->device->vk_device, chain->present.vk_swapchain, &marker_info));
+ 
+-            for (i = 0; i < marker_info.timingCount; i++)
++            if (marker_info.timingCount < ARRAY_SIZE(frame_reports))
++                goto done;
++
++            for (i = 0; i < min(marker_info.timingCount, ARRAY_SIZE(frame_reports)); i++)
+             {
+                 D3D12_FRAME_REPORT *report;
+ 
+@@ -4115,18 +4118,20 @@ void dxgi_vk_swap_chain_get_latency_info(struct dxgi_vk_swap_chain *chain, D3D12
+                 report->osRenderQueueEndTime = frame_reports[i].osRenderQueueEndTimeUs;
+                 report->gpuRenderStartTime = frame_reports[i].gpuRenderStartTimeUs;
+                 report->gpuRenderEndTime = frame_reports[i].gpuRenderEndTimeUs;
+-                report->gpuActiveRenderTimeUs = frame_reports[i].gpuRenderEndTimeUs - frame_reports[i].gpuRenderStartTimeUs;
++                if (frame_reports[i].gpuRenderStartTimeUs &&
++                        frame_reports[i].gpuRenderEndTimeUs >= frame_reports[i].gpuRenderStartTimeUs)
++                    report->gpuActiveRenderTimeUs = frame_reports[i].gpuRenderEndTimeUs - frame_reports[i].gpuRenderStartTimeUs;
+ 
+-                if (last_effective_report)
++                if (last_effective_report && last_effective_report->gpuRenderEndTimeUs &&
++                        frame_reports[i].gpuRenderEndTimeUs >= last_effective_report->gpuRenderEndTimeUs)
+                     report->gpuFrameTimeUs = frame_reports[i].gpuRenderEndTimeUs - last_effective_report->gpuRenderEndTimeUs;
+-                else
+-                    report->gpuFrameTimeUs = 0;
+ 
+                 last_effective_report = &frame_reports[i];
+             }
+         }
+     }
+ 
++done:
+     pthread_mutex_unlock(&chain->present.low_latency_swapchain_lock);
+ }
+ 
