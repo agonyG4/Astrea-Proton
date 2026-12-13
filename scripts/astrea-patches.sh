@@ -20,7 +20,8 @@ vkd=(patches/astrea/ge/vkd3d-proton/0001-vkd3d-bound-present-waits-during-swapch
 descriptor=patches/astrea/ge/vkd3d-proton/0006-vkd3d-disable-descriptor-heap-on-nvidia.patch
 low=patches/astrea/experimental/vkd3d-low-latency.patch
 vkdtelemetry=patches/astrea/telemetry/0002-vkd3d-queue-snapshots.patch
-dxvk=(patches/astrea/ge/dxvk/dxvk-preserve-swapchain-on-acquire-backpressure.patch patches/astrea/cpu/0001-dxvk-topology-workers.patch patches/astrea/cpu/0002-dxvk-relaxed-worker-statistics.patch patches/astrea/cpu/0003-dxvk-worker-counter-cache-lines.patch patches/astrea/cpu/0004-dxvk-cs-coalesce-wakeups.patch patches/astrea/telemetry/0001-dxvk-counter-snapshots.patch)
+vkdmemory=patches/astrea/telemetry/0004-vkd3d-memory-budget.patch
+dxvk=(patches/astrea/ge/dxvk/dxvk-preserve-swapchain-on-acquire-backpressure.patch patches/astrea/cpu/0001-dxvk-topology-workers.patch patches/astrea/cpu/0002-dxvk-relaxed-worker-statistics.patch patches/astrea/cpu/0003-dxvk-worker-counter-cache-lines.patch patches/astrea/cpu/0004-dxvk-cs-coalesce-wakeups.patch patches/astrea/telemetry/0001-dxvk-counter-snapshots.patch patches/astrea/telemetry/0003-dxvk-memory-budget.patch)
 wine=(patches/astrea/experimental/wayland/0001-pointer-constraint-commit.patch patches/astrea/experimental/wayland/0002-steam-app-id.patch patches/astrea/experimental/media/0001-rtworkq-release-completed-items.patch patches/astrea/experimental/media/0002-winedmo-worker-safe-logging.patch)
 pipewire=patches/astrea/experimental/wine-pipewire-audio.patch
 tree_for() {
@@ -42,8 +43,8 @@ done
 if [[ "$mode" == check ]]; then
     tree_for wine "${wine[@]}" "$pipewire"
     tree_for dxvk "${dxvk[@]}"
-    tree_for vkd3d-proton "${vkd[@]}" "$descriptor" "$vkdtelemetry"
-    tree_for vkd3d-proton "$low" "$vkdtelemetry"
+    tree_for vkd3d-proton "${vkd[@]}" "$descriptor" "$vkdtelemetry" "$vkdmemory"
+    tree_for vkd3d-proton "$low" "$vkdtelemetry" "$vkdmemory"
     echo "All supported series checked independently; no source changes."
     exit 0
 fi
@@ -54,9 +55,9 @@ else
     expected[wine]=$(tree_for wine "${wine[@]}")
     expected[dxvk]=$(tree_for dxvk "${dxvk[@]}")
     case "$profile" in
-        standard) expected[vkd3d-proton]=$(tree_for vkd3d-proton "${vkd[@]}" "$vkdtelemetry");;
-        descriptor-buffer) expected[vkd3d-proton]=$(tree_for vkd3d-proton "${vkd[@]}" "$descriptor" "$vkdtelemetry");;
-        low-latency) expected[vkd3d-proton]=$(tree_for vkd3d-proton "$low" "$vkdtelemetry");;
+        standard) expected[vkd3d-proton]=$(tree_for vkd3d-proton "${vkd[@]}" "$vkdtelemetry" "$vkdmemory");;
+        descriptor-buffer) expected[vkd3d-proton]=$(tree_for vkd3d-proton "${vkd[@]}" "$descriptor" "$vkdtelemetry" "$vkdmemory");;
+        low-latency) expected[vkd3d-proton]=$(tree_for vkd3d-proton "$low" "$vkdtelemetry" "$vkdmemory");;
     esac
 fi
 # Preflight every component before writing any source. Capture untracked files

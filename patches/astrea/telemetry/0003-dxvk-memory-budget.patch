@@ -1,0 +1,53 @@
+--- a/src/dxvk/dxvk_adapter.h
++++ b/src/dxvk/dxvk_adapter.h
+@@ -182,6 +182,8 @@
+      * \returns Memory heap info
+      */
+     DxvkAdapterMemoryInfo getMemoryHeapInfo() const;
++
++    void logAstreaMemoryBudget(uint64_t deviceId, int64_t steadyUs) const;
+     
+     /**
+      * \brief Queries format feature support
+--- a/src/dxvk/dxvk_adapter.cpp
++++ b/src/dxvk/dxvk_adapter.cpp
+@@ -136,6 +136,29 @@
+   }
+ 
+ 
++  void DxvkAdapter::logAstreaMemoryBudget(uint64_t deviceId, int64_t steadyUs) const {
++    const bool supported = m_capabilities.getFeatures().extMemoryBudget;
++    VkPhysicalDeviceMemoryBudgetPropertiesEXT budget = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT };
++    VkPhysicalDeviceMemoryProperties2 props = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2 };
++    props.pNext = supported ? &budget : nullptr;
++    m_instance->vki()->vkGetPhysicalDeviceMemoryProperties2(m_handle, &props);
++
++    for (uint32_t i = 0; i < props.memoryProperties.memoryHeapCount; i++) {
++      const auto& heap = props.memoryProperties.memoryHeaps[i];
++      Logger::info(str::format(R"(ASTREA_DXVK_MEMORY_V1 {"device":)", deviceId,
++        R"(,"steady_us":)", steadyUs,
++        R"(,"heap":)", i,
++        R"(,"flags":)", uint32_t(heap.flags),
++        R"(,"size_bytes":)", heap.size,
++        R"(,"budget_valid":)", supported && budget.heapBudget[i] ? "true" : "false",
++        R"(,"budget_bytes":)", supported ? budget.heapBudget[i] : 0,
++        R"(,"driver_usage_bytes":)", supported ? budget.heapUsage[i] : 0,
++        R"(,"allocator_allocated_bytes":)", m_memoryStats[i].allocated.load(std::memory_order_relaxed),
++        R"(,"allocator_used_bytes":)", m_memoryStats[i].used.load(std::memory_order_relaxed), "}"));
++    }
++  }
++
++
+   DxvkFormatFeatures DxvkAdapter::getFormatFeatures(VkFormat format) const {
+     auto vk = m_instance->vki();
+ 
+--- a/src/dxvk/dxvk_device.cpp
++++ b/src/dxvk/dxvk_device.cpp
+@@ -660,6 +660,7 @@
+         R"(,"desc_heap_bytes":)", value(DxvkStatCounter::DescriptorHeapSize),
+         R"(,"desc_used_bytes":)", value(DxvkStatCounter::DescriptorHeapUsed),
+         R"(,"desc_copy_us":)", value(DxvkStatCounter::DescriptorCopyBusyTicks), "}"));
++      m_adapter->logAstreaMemoryBudget(m_astreaTelemetryId, now);
+     } catch (...) {
+       // Diagnostics must never propagate an exception into presentation.
+     }

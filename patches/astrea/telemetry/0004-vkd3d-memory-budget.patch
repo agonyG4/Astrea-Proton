@@ -1,0 +1,46 @@
+--- a/libs/vkd3d/command.c
++++ b/libs/vkd3d/command.c
+@@ -26534,6 +26534,34 @@
+     return false;
+ }
+ 
++/* Diagnostic only: no allocator state or residency changes. */
++static void astrea_log_memory_budget(struct d3d12_command_queue *queue, uint64_t start_ns, uint64_t now)
++{
++    struct d3d12_device *device = queue->device;
++    const struct vkd3d_vk_device_procs *vk_procs = &device->vk_procs;
++    VkPhysicalDeviceMemoryBudgetPropertiesEXT budget = {0};
++    VkPhysicalDeviceMemoryProperties2 props = {0};
++    bool supported = device->vk_info.EXT_memory_budget;
++    uint32_t i;
++
++    budget.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT;
++    props.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2;
++    props.pNext = supported ? &budget : NULL;
++    VK_CALL(vkGetPhysicalDeviceMemoryProperties2(device->vk_physical_device, &props));
++
++    for (i = 0; i < props.memoryProperties.memoryHeapCount; i++)
++    {
++        const VkMemoryHeap *heap = &props.memoryProperties.memoryHeaps[i];
++        INFO("ASTREA_VKD3D_MEMORY_V1 {\"tid\":%u,\"start_ns\":%"PRIu64",\"steady_ns\":%"PRIu64
++                ",\"heap\":%u,\"flags\":%u,\"size_bytes\":%"PRIu64
++                ",\"budget_valid\":%s,\"budget_bytes\":%"PRIu64",\"driver_usage_bytes\":%"PRIu64"}\n",
++                queue->submission_thread_tid, start_ns, now, i, (unsigned int)heap->flags, heap->size,
++                supported && budget.heapBudget[i] ? "true" : "false",
++                supported ? budget.heapBudget[i] : 0, supported ? budget.heapUsage[i] : 0);
++    }
++}
++
++
+ static void *d3d12_command_queue_submission_worker_main(void *userdata)
+ {
+     struct d3d12_command_queue_submission submission;
+@@ -26744,6 +26772,8 @@
+                         astrea_ns[VKD3D_SUBMISSION_EXECUTE], astrea_ns[VKD3D_SUBMISSION_WAIT],
+                         astrea_ns[VKD3D_SUBMISSION_SIGNAL], astrea_ns[VKD3D_SUBMISSION_BIND_SPARSE],
+                         astrea_ns[VKD3D_SUBMISSION_QUEUE_USING_CALLBACK]);
++                if (queue->desc.Type == D3D12_COMMAND_LIST_TYPE_DIRECT)
++                    astrea_log_memory_budget(queue, astrea_start, now);
+                 astrea_peak = 0;
+                 astrea_last = now;
+             }
