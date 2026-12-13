@@ -1,0 +1,121 @@
+--- a/libs/vkd3d/device.c
++++ b/libs/vkd3d/device.c
+@@ -5999,7 +5999,7 @@
+ static inline D3D12_CPU_DESCRIPTOR_HANDLE d3d12_advance_cpu_descriptor_handle(D3D12_CPU_DESCRIPTOR_HANDLE handle,
+         unsigned int increment, unsigned int units)
+ {
+-    handle.ptr += increment * units;
++    handle.ptr += (SIZE_T)increment * units;
+     return handle;
+ }
+ 
+@@ -6041,6 +6041,19 @@
+     {
+         dst_range_size = dst_descriptor_range_sizes ? dst_descriptor_range_sizes[dst_range_idx] : 1;
+         src_range_size = src_descriptor_range_sizes ? src_descriptor_range_sizes[src_range_idx] : 1;
++
++        /* Empty ranges need no descriptor decoding, metadata access or copy.
++         * Do not even read their handles. */
++        if (!dst_range_size)
++        {
++            ++dst_range_idx;
++            continue;
++        }
++        if (!src_range_size)
++        {
++            ++src_range_idx;
++            continue;
++        }
+ 
+         dst_start = dst_descriptor_range_offsets[dst_range_idx];
+         src_start = src_descriptor_range_offsets[src_range_idx];
+@@ -6124,6 +6137,9 @@
+             iface, descriptor_count, dst_descriptor_range_offset.ptr, src_descriptor_range_offset.ptr,
+             descriptor_heap_type);
+ 
++    if (!descriptor_count)
++        return;
++
+     if (VKD3D_EXPECT_TRUE(descriptor_heap_type == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV ||
+             descriptor_heap_type == D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER))
+     {
+@@ -6228,6 +6244,9 @@
+             iface, descriptor_count, dst_descriptor_range_offset.ptr, src_descriptor_range_offset.ptr,
+             descriptor_heap_type);
+ 
++    if (!descriptor_count)
++        return;
++
+     if (VKD3D_EXPECT_TRUE(descriptor_heap_type == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV ||
+             descriptor_heap_type == D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER))
+     {
+@@ -6325,6 +6344,9 @@
+           "src_descriptor_range_offset %#zx, descriptor_heap_type %#x.\n",
+             iface, descriptor_count, dst_descriptor_range_offset.ptr, src_descriptor_range_offset.ptr,
+             descriptor_heap_type);
++
++    if (!descriptor_count)
++        return;
+ 
+     if (VKD3D_EXPECT_TRUE(descriptor_heap_type == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV))
+     {
+@@ -6419,6 +6441,9 @@
+             iface, descriptor_count, dst_descriptor_range_offset.ptr, src_descriptor_range_offset.ptr,
+             descriptor_heap_type);
+ 
++    if (!descriptor_count)
++        return;
++
+     if (VKD3D_EXPECT_TRUE(descriptor_heap_type == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV))
+     {
+         if (VKD3D_EXPECT_TRUE(descriptor_count == 1))
+@@ -6476,6 +6501,9 @@
+             iface, descriptor_count, dst_descriptor_range_offset.ptr, src_descriptor_range_offset.ptr,
+             descriptor_heap_type);
+ 
++    if (!descriptor_count)
++        return;
++
+     if (VKD3D_EXPECT_TRUE(descriptor_heap_type == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV ||
+             descriptor_heap_type == D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER))
+     {
+@@ -6516,6 +6544,9 @@
+             iface, descriptor_count, dst_descriptor_range_offset.ptr, src_descriptor_range_offset.ptr,
+             descriptor_heap_type);
+ 
++    if (!descriptor_count)
++        return;
++
+     if (VKD3D_EXPECT_TRUE(descriptor_heap_type == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV))
+     {
+         d3d12_desc_copy_embedded_resource(
+@@ -6562,6 +6593,9 @@
+             iface, descriptor_count, dst_descriptor_range_offset.ptr, src_descriptor_range_offset.ptr,
+             descriptor_heap_type);
+ 
++    if (!descriptor_count)
++        return;
++
+     if (VKD3D_EXPECT_TRUE(descriptor_heap_type == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV))
+     {
+         d3d12_desc_copy_embedded_resource(
+@@ -6608,6 +6642,9 @@
+             iface, descriptor_count, dst_descriptor_range_offset.ptr, src_descriptor_range_offset.ptr,
+             descriptor_heap_type);
+ 
++    if (!descriptor_count)
++        return;
++
+     device = unsafe_impl_from_ID3D12Device(iface);
+ 
+     if (VKD3D_EXPECT_TRUE(descriptor_heap_type == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV))
+@@ -6643,6 +6680,9 @@
+             "src_descriptor_range_offset %#zx, descriptor_heap_type %#x.\n",
+             iface, descriptor_count, dst_descriptor_range_offset.ptr, src_descriptor_range_offset.ptr,
+             descriptor_heap_type);
++
++    if (!descriptor_count)
++        return;
+ 
+     device = unsafe_impl_from_ID3D12Device(iface);
+ 
