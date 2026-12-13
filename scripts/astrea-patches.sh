@@ -1,34 +1,83 @@
 #!/usr/bin/env bash
 set -euo pipefail
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+sources=${ASTREA_SOURCE_ROOT:-$root}
 mode=${1:-check}
-case "$mode" in check|apply) ;; *) echo "Usage: $0 {check|apply}" >&2; exit 2;; esac
-check_component() {
-    local component=$1 expected=$2; shift 2
-    test "$(git -C "$root/$component" rev-parse HEAD)" = "$expected" || { echo "$component: unexpected base" >&2; return 1; }
-    local index
-    index=$(mktemp)
-    rm -- "$index"
-    (
-      trap 'rm -f -- "$index"' EXIT
-      export GIT_INDEX_FILE="$index"
-      git -C "$root/$component" read-tree "$expected"
-      for p in "$@"; do
-        git -C "$root/$component" apply --cached --check "$root/$p"
-        git -C "$root/$component" apply --cached "$root/$p"
-        printf 'Verified %s\n' "$p"
-      done
-    )
-}
+profile=${ASTREA_PATCH_PROFILE:-standard}
+audio=${ASTREA_PIPEWIRE:-0}
+case "$mode" in check|apply|verify) ;; *) echo "Usage: $0 {check|apply|verify}" >&2; exit 2;; esac
+case "$profile" in baseline|standard|low-latency|descriptor-buffer) ;; *) echo "Invalid patch profile" >&2; exit 2;; esac
+case "$audio" in 0|1) ;; *) echo "Invalid ASTREA_PIPEWIRE" >&2; exit 2;; esac
+if [[ "$profile" == baseline && "$audio" == 1 ]]; then echo "Baseline cannot include PipeWire candidate" >&2; exit 2; fi
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+components=(wine dxvk vkd3d-proton)
+declare -A base expected actual
+base[wine]=9e1b158b072aa45e46e316b60cfac44dedeaed3b
+base[dxvk]=9e57fa0b2c5b495ba1c890017d659935e5f1df65
+base[vkd3d-proton]=0959f0e49d67d28d02f3dcc529435dfbeefb5d1c
 vkd=(patches/astrea/ge/vkd3d-proton/0001-vkd3d-bound-present-waits-during-swapchain-drain.patch patches/astrea/ge/vkd3d-proton/0003-vkd3d-print-the-version-string-of-dirty-tree-builds.patch)
+descriptor=patches/astrea/ge/vkd3d-proton/0006-vkd3d-disable-descriptor-heap-on-nvidia.patch
+low=patches/astrea/experimental/vkd3d-low-latency.patch
 dxvk=(patches/astrea/ge/dxvk/dxvk-preserve-swapchain-on-acquire-backpressure.patch)
-check_component vkd3d-proton 0959f0e49d67d28d02f3dcc529435dfbeefb5d1c "${vkd[@]}"
-check_component dxvk 9e57fa0b2c5b495ba1c890017d659935e5f1df65 "${dxvk[@]}"
-check_component vkd3d-proton 0959f0e49d67d28d02f3dcc529435dfbeefb5d1c "${vkd[@]}" patches/astrea/ge/vkd3d-proton/0006-vkd3d-disable-descriptor-heap-on-nvidia.patch
-if [[ "$mode" == apply ]]; then
-  for c in vkd3d-proton dxvk; do
-    test -z "$(git -C "$root/$c" status --porcelain)" || { echo "$c is not clean; refusing to apply" >&2; exit 1; }
-  done
-  for p in "${vkd[@]}"; do git -C "$root/vkd3d-proton" apply "$root/$p"; done
-  for p in "${dxvk[@]}"; do git -C "$root/dxvk" apply "$root/$p"; done
+wine=(patches/astrea/experimental/wayland/0001-pointer-constraint-commit.patch patches/astrea/experimental/wayland/0002-steam-app-id.patch patches/astrea/experimental/media/0001-rtworkq-release-completed-items.patch patches/astrea/experimental/media/0002-winedmo-worker-safe-logging.patch)
+pipewire=patches/astrea/experimental/wine-pipewire-audio.patch
+tree_for() {
+    local c=$1; shift
+    local index="$tmp/$c-index"
+    rm -f -- "$index"
+    GIT_INDEX_FILE="$index" git -C "$sources/$c" read-tree "${base[$c]}"
+    local p
+    for p in "$@"; do
+        GIT_INDEX_FILE="$index" git -C "$sources/$c" apply --cached --check --whitespace=nowarn "$root/$p"
+        GIT_INDEX_FILE="$index" git -C "$sources/$c" apply --cached --whitespace=nowarn "$root/$p"
+        printf 'Checked %s\n' "$p" >&2
+    done
+    GIT_INDEX_FILE="$index" git -C "$sources/$c" write-tree
+}
+for c in "${components[@]}"; do
+    test "$(git -C "$sources/$c" rev-parse HEAD)" = "${base[$c]}" || { echo "$c: unexpected HEAD" >&2; exit 1; }
+done
+if [[ "$mode" == check ]]; then
+    tree_for wine "${wine[@]}" "$pipewire"
+    tree_for dxvk "${dxvk[@]}"
+    tree_for vkd3d-proton "${vkd[@]}" "$descriptor"
+    tree_for vkd3d-proton "$low"
+    echo "All supported series checked independently; no source changes."
+    exit 0
 fi
+if [[ "$profile" == baseline ]]; then
+    for c in "${components[@]}"; do expected[$c]=$(tree_for "$c"); done
+else
+    if [[ "$audio" == 1 ]]; then wine+=("$pipewire"); fi
+    expected[wine]=$(tree_for wine "${wine[@]}")
+    expected[dxvk]=$(tree_for dxvk "${dxvk[@]}")
+    case "$profile" in
+        standard) expected[vkd3d-proton]=$(tree_for vkd3d-proton "${vkd[@]}");;
+        descriptor-buffer) expected[vkd3d-proton]=$(tree_for vkd3d-proton "${vkd[@]}" "$descriptor");;
+        low-latency) expected[vkd3d-proton]=$(tree_for vkd3d-proton "$low");;
+    esac
+fi
+# Preflight every component before writing any source. Capture untracked files
+# in a private index, never stage anything in the user's actual Git index.
+for c in "${components[@]}"; do
+    idx="$tmp/$c-actual"
+    GIT_INDEX_FILE="$idx" git -C "$sources/$c" read-tree "${base[$c]}"
+    GIT_INDEX_FILE="$idx" git -C "$sources/$c" add -A -- .
+    actual[$c]=$(GIT_INDEX_FILE="$idx" git -C "$sources/$c" write-tree)
+    original=$(git -C "$sources/$c" rev-parse "${base[$c]}^{tree}")
+    if [[ "${actual[$c]}" == "${expected[$c]}" ]]; then
+        continue
+    fi
+    if [[ "$mode" == verify || "${actual[$c]}" != "$original" ]]; then
+        echo "$c: unexpected working tree; refusing to overwrite changes or switch profiles" >&2; exit 1
+    fi
+    git -C "$sources/$c" diff --binary "$original" "${expected[$c]}" > "$tmp/$c.patch"
+    git -C "$sources/$c" apply --check --whitespace=nowarn "$tmp/$c.patch"
+done
+for c in "${components[@]}"; do
+    if [[ "${actual[$c]}" != "${expected[$c]}" ]]; then
+        git -C "$sources/$c" apply --whitespace=nowarn "$tmp/$c.patch"
+    fi
+    printf '%s %s\n' "$c" "${expected[$c]}"
+done

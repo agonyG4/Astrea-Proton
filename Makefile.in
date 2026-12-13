@@ -84,8 +84,7 @@ ifeq ($(CONTAINER),1) # inside the container
 # Reconfigure selected Meson targets when the profile changes.
 .PHONY: astrea-graphics-profile-force
 $(OBJ)/.astrea-graphics-profile: astrea-graphics-profile-force
-	@printf '%s
-' '$(ASTREA_GRAPHICS_PROFILE)' > "$@.tmp"
+	@printf '%s\n' '$(ASTREA_GRAPHICS_PROFILE)' > "$@.tmp"
 	@cmp -s "$@.tmp" "$@" || mv -f "$@.tmp" "$@"
 	@rm -f "$@.tmp"
 

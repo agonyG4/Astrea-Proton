@@ -1,0 +1,10 @@
+# P1 integration audit
+
+Audit reference: 330a380. Baseline is still building at 70546c9. Do not switch source trees or overwrite its dist until the baseline artifact is saved.
+- Fixed a literal newline inside the graphics profile stamp's printf that broke Makefile parsing.
+- Added explicit, mutually exclusive patch profiles: standard (GE graphics + Wayland + media), low-latency (alternative VKD3D, not stacked with GE VKD3D), descriptor-buffer (GE NVIDIA workaround), baseline (unmodified component trees).
+- PipeWire remains optional (ASTREA_PIPEWIRE=1). All series verified on exact pinned trees in private indices. Build wrapper applies and verifies selected trees, checks rootless Podman and guards against concurrent builds. Refuses unknown edits or implicit profile switching. No destructive reset.
+- Graphics ISA profile is separate; default baseline until benchmarks justify enabling Skylake O2/O3.
+- NVIDIA wrapper rules remain experimental: no tested runtime prefix activation for CUDA/NVENC/OptiX. NVML still needs real Wine SDK build and clean package verification. Optional wrapper outputs can persist in dist; do not compare configurations in reused dist without verifying package contents.
+- Full GE media backend and EM Wayland changes require rebase; do not imply they were integrated. Protonfixes deliberately omitted.
+- No measured performance gain yet. Next gate is complete build, fresh disposable prefix smoke test, baseline preservation, followed by one-variable A/B.
