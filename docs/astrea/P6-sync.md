@@ -1,0 +1,9 @@
+# P6 — Synchronization and scheduling
+
+## P6.1 — NTSync backend and kernel ABI validation
+
+Kaiser: i5-10400F, 6 physical cores/12 logical CPUs (siblings 0/6 through 5/11), CachyOS Linux 7.3.8-1-cachyos. /dev/ntsync exists, mode 0666, ntsync module loaded. Pinned Valve Wine server/inproc_sync.c already opens NTSync by default and disables FSync when successful; if NTSync is disabled/unavailable it uses FSync where supported and enabled, otherwise server synchronization. Proton defaults WINEFSYNC=1 unless PROTON_NO_FSYNC/nofsync is set. PROTON_NO_NTSYNC is independently respected. Do not override compatibility flags, force affinity or alter the host scheduler. No Wine patch warranted by this audit.
+
+scripts/astrea-test-ntsync.sh compiles against the exact pinned Wine server/ntsync_tmp.h, not whichever header happens to be installed on the host. Uses a private device instance and temporary test objects, no existing Wine prefix, no game or system modification. Bounded waits and a process timeout. Tests actual kernel events (auto/manual/reset/timeout), semaphores, WaitAll atomicity, WaitAny index, recursive and abandoned mutexes and 10000 cross-thread event round trips. Three runs passed on Kaiser. Timings are descriptive host microbenchmarks only, not a comparison against FSync or proof of game FPS improvement. Steam runtime device accessibility, actual per-prefix backend selection and game compatibility still need validation with the finished Proton distribution. Main build remains stopped.
+
+For runtime validation later, inspect wineserver's startup messages in a fresh test prefix with PROTON_LOG=1. Never switch synchronization backends mid-session. The next stages should examine queue wait predicates, wakeups, cache contention and scheduling separately; avoid changing spin counts or thread priority without evidence.
