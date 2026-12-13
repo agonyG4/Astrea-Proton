@@ -81,3 +81,7 @@
 [submodule "piper-phonemize"]
 	path = piper-phonemize
 	url = https://github.com/shaunren/piper-phonemize
+
+[submodule "nvidia-libs/wine-nvml"]
+	path = nvidia-libs/wine-nvml
+	url = https://github.com/Saancreed/wine-nvml.git
