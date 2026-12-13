@@ -60,6 +60,18 @@ CFLAGS  = -O2 -fwrapv -fno-strict-aliasing
 CFLAGS += -ggdb -ffunction-sections -fdata-sections -fno-omit-frame-pointer
 CFLAGS += -ffile-prefix-map=$(CCACHE_BASEDIR)=.
 
+# Kaiser: only 64-bit PE graphics translation libraries.
+ASTREA_GRAPHICS_PROFILE ?= baseline
+ifeq ($(ASTREA_GRAPHICS_PROFILE),baseline)
+ASTREA_GRAPHICS_CFLAGS :=
+else ifeq ($(ASTREA_GRAPHICS_PROFILE),skylake-o2)
+ASTREA_GRAPHICS_CFLAGS := -march=skylake -mtune=skylake -O2
+else ifeq ($(ASTREA_GRAPHICS_PROFILE),skylake-o3)
+ASTREA_GRAPHICS_CFLAGS := -march=skylake -mtune=skylake -O3
+else
+$(error Unknown ASTREA_GRAPHICS_PROFILE=$(ASTREA_GRAPHICS_PROFILE))
+endif
+
 ifneq ($(SUPPRESS_WARNINGS),)
 	CFLAGS += -w
 endif
@@ -68,6 +80,14 @@ $(DST_DIR):
 	mkdir -p $@
 
 ifeq ($(CONTAINER),1) # inside the container
+
+# Reconfigure selected Meson targets when the profile changes.
+.PHONY: astrea-graphics-profile-force
+$(OBJ)/.astrea-graphics-profile: astrea-graphics-profile-force
+	@printf '%s
+' '$(ASTREA_GRAPHICS_PROFILE)' > "$@.tmp"
+	@cmp -s "$@.tmp" "$@" || mv -f "$@.tmp" "$@"
+	@rm -f "$@.tmp"
 
 HOST_ARCH := $(shell uname -m)
 ARCHS := i386-windows x86_64-windows
