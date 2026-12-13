@@ -1,0 +1,42 @@
+--- a/src/dxvk/dxvk_pipemanager.h
++++ b/src/dxvk/dxvk_pipemanager.h
+@@ -70,8 +70,8 @@
+      */
+     DxvkPipelineWorkerStats getStats() const {
+       DxvkPipelineWorkerStats result;
+-      result.tasksCompleted = m_tasksCompleted.load();
+-      result.tasksTotal = m_tasksTotal.load();
++      result.tasksCompleted = m_tasksCompleted.load(std::memory_order_relaxed);
++      result.tasksTotal = m_tasksTotal.load(std::memory_order_relaxed);
+       return result;
+     }
+ 
+--- a/src/dxvk/dxvk_pipemanager.cpp
++++ b/src/dxvk/dxvk_pipemanager.cpp
+@@ -24,7 +24,7 @@
+     std::unique_lock lock(m_lock);
+     this->startWorkers();
+ 
+-    m_tasksTotal += 1;
++    m_tasksTotal.fetch_add(1, std::memory_order_relaxed);
+ 
+     m_buckets[uint32_t(priority)].queue.emplace(library);
+     notifyWorkers(priority);
+@@ -39,7 +39,7 @@
+     this->startWorkers();
+ 
+     pipeline->acquirePipeline();
+-    m_tasksTotal += 1;
++    m_tasksTotal.fetch_add(1, std::memory_order_relaxed);
+ 
+     m_buckets[uint32_t(priority)].queue.emplace(pipeline, state);
+     notifyWorkers(priority);
+@@ -173,7 +173,7 @@
+         entry.graphicsPipeline->releasePipeline();
+       }
+ 
+-      m_tasksCompleted += 1;
++      m_tasksCompleted.fetch_add(1, std::memory_order_relaxed);
+     }
+   }
+ 

@@ -1,0 +1,144 @@
+diff --git a/dxvk.conf b/dxvk.conf
+index d9be65a..8b7adf5 100644
+--- a/dxvk.conf
++++ b/dxvk.conf
+@@ -406,6 +406,9 @@
+ 
+ # dxvk.numCompilerThreads = 0
+ 
++# Experimental Astrea topology-aware compiler budget (manual count wins).
++# dxvk.astreaTopologyWorkers = False
++
+ 
+ # Toggles raw SSBO usage.
+ #
+diff --git a/src/dxvk/dxvk_astrea_workers.h b/src/dxvk/dxvk_astrea_workers.h
+new file mode 100644
+index 0000000..b7a2199
+--- /dev/null
++++ b/src/dxvk/dxvk_astrea_workers.h
+@@ -0,0 +1,76 @@
++#pragma once
++
++#include <cstdint>
++
++#ifdef _WIN32
++#include <windows.h>
++#include <vector>
++#endif
++
++namespace dxvk::astrea {
++
++  // Keep all eligible physical cores, but avoid saturating every SMT sibling.
++  // Unknown or inconsistent topology falls back to the eligible logical count.
++  constexpr uint32_t compilerWorkerBudget(uint32_t logical, uint32_t physical) {
++    logical = logical ? logical : 1u;
++    if (logical > 64u)
++      logical = 64u;
++    if (!physical || physical > logical)
++      return logical;
++    return physical + (logical - physical) / 2u;
++  }
++
++#ifdef _WIN32
++  inline uint32_t countCpuBits(ULONG_PTR mask) {
++    uint32_t count = 0;
++    while (mask) {
++      mask &= mask - 1;
++      ++count;
++    }
++    return count;
++  }
++
++  inline uint32_t topologyWorkerBudget(uint32_t fallback) {
++    DWORD_PTR processMask = 0, systemMask = 0;
++
++    // Legacy affinity masks cannot describe multiple processor groups.
++    if (GetActiveProcessorGroupCount() != 1
++     || !GetProcessAffinityMask(GetCurrentProcess(), &processMask, &systemMask)
++     || !processMask || (processMask & ~systemMask))
++      return compilerWorkerBudget(fallback, 0);
++
++    const uint32_t logical = countCpuBits(processMask);
++    DWORD bytes = 0;
++    if (GetLogicalProcessorInformation(nullptr, &bytes)
++     || GetLastError() != ERROR_INSUFFICIENT_BUFFER
++     || !bytes || bytes % sizeof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION)
++     || bytes / sizeof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION) > 512u)
++      return compilerWorkerBudget(logical, 0);
++
++    std::vector<SYSTEM_LOGICAL_PROCESSOR_INFORMATION> entries(
++      bytes / sizeof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION));
++    const DWORD capacity = bytes;
++    if (!GetLogicalProcessorInformation(entries.data(), &bytes)
++     || bytes > capacity || bytes % sizeof(entries[0]))
++      return compilerWorkerBudget(logical, 0);
++
++    uint32_t physical = 0;
++    ULONG_PTR covered = 0;
++    for (uint32_t i = 0; i < bytes / sizeof(entries[0]); ++i) {
++      const auto& entry = entries[i];
++      if (entry.Relationship != RelationProcessorCore)
++        continue;
++      const ULONG_PTR eligible = entry.ProcessorMask & processMask;
++      if (!eligible)
++        continue;
++      if (covered & eligible)
++        return compilerWorkerBudget(logical, 0);
++      covered |= eligible;
++      ++physical;
++    }
++
++    return compilerWorkerBudget(logical, covered == processMask ? physical : 0);
++  }
++#endif
++
++}
+diff --git a/src/dxvk/dxvk_options.cpp b/src/dxvk/dxvk_options.cpp
+index ed52368..8c9b2f7 100644
+--- a/src/dxvk/dxvk_options.cpp
++++ b/src/dxvk/dxvk_options.cpp
+@@ -6,6 +6,7 @@ namespace dxvk {
+     enableDebugUtils      = config.getOption<bool>    ("dxvk.enableDebugUtils",       false);
+     enableMemoryDefrag    = config.getOption<Tristate>("dxvk.enableMemoryDefrag",     Tristate::Auto);
+     numCompilerThreads    = config.getOption<int32_t> ("dxvk.numCompilerThreads",     0);
++    astreaTopologyWorkers = config.getOption<bool>("dxvk.astreaTopologyWorkers", false);
+     enableGraphicsPipelineLibrary = config.getOption<Tristate>("dxvk.enableGraphicsPipelineLibrary", Tristate::Auto);
+     enableDescriptorHeap  = config.getOption<Tristate>("dxvk.enableDescriptorHeap",   Tristate::Auto);
+     enableDescriptorBuffer = config.getOption<Tristate>("dxvk.enableDescriptorBuffer", Tristate::Auto);
+diff --git a/src/dxvk/dxvk_options.h b/src/dxvk/dxvk_options.h
+index 994fa9e..b28925f 100644
+--- a/src/dxvk/dxvk_options.h
++++ b/src/dxvk/dxvk_options.h
+@@ -21,6 +21,9 @@ namespace dxvk {
+     /// when using the state cache
+     int32_t numCompilerThreads = 0;
+ 
++    // Experimental topology-aware shader compiler budget.
++    bool astreaTopologyWorkers = false;
++
+     /// Enable graphics pipeline library
+     Tristate enableGraphicsPipelineLibrary = Tristate::Auto;
+ 
+diff --git a/src/dxvk/dxvk_pipemanager.cpp b/src/dxvk/dxvk_pipemanager.cpp
+index 39e3cf0..51afd37 100644
+--- a/src/dxvk/dxvk_pipemanager.cpp
++++ b/src/dxvk/dxvk_pipemanager.cpp
+@@ -1,5 +1,6 @@
+ #include <optional>
+ 
++#include "dxvk_astrea_workers.h"
+ #include "dxvk_device.h"
+ #include "dxvk_pipemanager.h"
+ 
+@@ -89,6 +90,10 @@ namespace dxvk {
+ 
+       if (m_device->config().numCompilerThreads > 0)
+         coreCount = m_device->config().numCompilerThreads;
++#ifdef _WIN32
++      else if (m_device->config().astreaTopologyWorkers)
++        coreCount = astrea::topologyWorkerBudget(coreCount);
++#endif
+ 
+       // Reduce worker count on 32-bit to save adderss space
+       uint32_t workerCount = coreCount;
