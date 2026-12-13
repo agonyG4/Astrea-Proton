@@ -9,3 +9,20 @@ DXVK already has power-of-two chunk fallback, periodic budget refresh (500 ms), 
 P4.1 adds bounded smaller-chunk recovery before the existing fallback. Successful normal-size allocations are unchanged. Only E_OUTOFMEMORY retries; other errors propagate. Shrink by half, never below the original request or the existing 2 MiB VA block size. 16 MiB can retry 8/4/2 MiB; 32 MiB can retry 16/8/4/2 MiB if the request fits. Existing flags, memory type selection, buffer creation/clearing and cleanup paths are preserved. E_OUTOFMEMORY may represent host or device allocation failure, not proof of VRAM exhaustion. Retries can increase allocation latency during pressure, and smaller chunks can increase allocation count; runtime fault-injection and workload tests are required. This is included in candidate patch profiles, not an installed or benchmark-validated default.
 
 Native exact-helper boundary fixture and both SDK PE syntax checks passed. Standard/descriptor/low-latency composition verified; baseline compilation remains stopped. No performance or VRAM saving is claimed without runtime tests.
+
+## P4.2 — Fragmentation candidate
+VKD3D currently uses exact fit then largest suitable free range within a compatible chunk. ASTREA_VKD3D_BEST_FIT=1 selects the smallest suitable range instead, retaining exact-fit and alignment checks, chunk traversal, coalescing and zeroing. This may preserve large gaps, but can also create small unusable holes or regress CPU time; default remains upstream. No cross-chunk scanning or speculative caching.
+
+## P4.3 — Budget freshness
+DXVK refreshes the driver budget before reclaiming reusable blocks when a device-local allocation would exceed the cached budget, at most once per 50 ms since the last budget query. No clock read on a healthy budget. Periodic 500 ms refresh and all existing driver/internal reservations remain. Overflow-safe comparison of allocation size to remaining budget. Extra driver queries occur only near exhaustion, under existing allocator serialization; cost must be tested.
+
+## P4.4 — ReBAR
+ASTREA_VKD3D_REBAR_1_8=1 is a bounded NVIDIA-only candidate on the existing largest device-local heap HVV topology. Changes automatic promotion ceiling from heap/16 to heap/8 (512 to 1024 MiB on Kaiser); not an increase to total VRAM or a residency guarantee. Original ceiling remains default. Explicit GPU_UPLOAD behavior and driver budget remain unchanged. More pinned upload allocations may compete with textures; test before enabling.
+
+## P4.5 — Priority
+DXVK avoids a redundant vkSetDeviceMemoryPriorityEXT on device-local allocations when initial priority was already provided via VkMemoryPriorityAllocateInfoEXT and memoryPriority is enabled. Preserve other paths and priority values. Vulkan specification: https://docs.vulkan.org/spec/latest/chapters/memory.html . VKD3D residency API reviewed; it updates priorities for non-suballocated device-local memory. No forcing high priorities, fake residency or changes to fence semantics. Potential ordering of concurrent priority updates requires separate correctness tests, not an untested spinlock rewrite.
+
+## P4.6 — Eviction
+DXVK skips eviction when exactly one full maximum-sized chunk fits in the remaining budget (previous strict less-than test would still scan and demote); subtraction avoids overflow. Preserve existing two-stage demotion and promotion, defrag and resource relocation. No forced DMA transfers or asynchronous clear changes. VKD3D queue timeline already tracks allocation clears; actual PCIe traffic/residency need workload measurements. Five changes are candidates, not benchmark-validated production defaults.
+
+Composition checks cover standard/descriptor/low-latency. Six SDK syntax checks on changed memory/resource translation units, both architectures, passed; no full DLL link or game test. Baseline build remains stopped.

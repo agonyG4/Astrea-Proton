@@ -1,0 +1,16 @@
+--- a/src/dxvk/dxvk_memory.cpp
++++ b/src/dxvk/dxvk_memory.cpp
+@@ -1444,8 +1444,11 @@
+         return DxvkDeviceMemory();
+     }
+ 
+-    // Technically redundant if EXT_memory_priority is also supported, but this shouldn't hurt
+-    if (m_device->features().extPageableDeviceLocalMemory.pageableDeviceLocalMemory)
++    // The allocation already carries its initial priority when the feature
++    // is enabled for device-local memory. Preserve the fallback otherwise.
++    if (m_device->features().extPageableDeviceLocalMemory.pageableDeviceLocalMemory
++     && !((type.properties.propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)
++       && m_device->features().extMemoryPriority.memoryPriority))
+       vk->vkSetDeviceMemoryPriorityEXT(vk->device(), result.memory, priorityInfo.priority);
+ 
+     // Create global buffer if the allocation supports it

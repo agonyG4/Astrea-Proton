@@ -1,0 +1,49 @@
+--- a/src/dxvk/dxvk_memory.cpp
++++ b/src/dxvk/dxvk_memory.cpp
+@@ -1391,12 +1391,26 @@
+     if (type.bufferUsage && !next)
+       size = align(size, GlobalBufferAlignment);
+ 
++    // Refresh a potentially stale budget before reclaiming otherwise reusable
++    // blocks. Rate-limit queries during allocation bursts.
++    if (!next && type.heap->enforceBudget
++     && (type.heap->properties.flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)
++     && m_device->features().extMemoryBudget) {
++      const auto allocated = getMemoryStats(type.heap->index).memoryAllocated;
++      if ((size > type.heap->memoryBudget || allocated > type.heap->memoryBudget - size)
++       && std::chrono::steady_clock::now() - m_astreaBudgetRefresh >= std::chrono::milliseconds(50))
++        updateMemoryHeapBudgets();
++    }
++
+     // Preemptively free some unused allocations to reduce memory waste.
+     freeEmptyChunksForType(type, size, high_resolution_clock::now());
+ 
+     // If we're exceeding vram budget on a dedicated GPU, fall back to system memory.
+-    if (!next && type.heap->enforceBudget && (getMemoryStats(type.heap->index).memoryAllocated + size > type.heap->memoryBudget))
+-      return DxvkDeviceMemory();
++    if (!next && type.heap->enforceBudget) {
++      const auto allocated = getMemoryStats(type.heap->index).memoryAllocated;
++      if (size > type.heap->memoryBudget || allocated > type.heap->memoryBudget - size)
++        return DxvkDeviceMemory();
++    }
+ 
+     VkMemoryAllocateInfo memoryInfo = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, next };
+     memoryInfo.allocationSize = size;
+@@ -2571,6 +2585,7 @@
+ 
+     auto vki = m_device->adapter()->vki();
+     vki->vkGetPhysicalDeviceMemoryProperties2(m_device->adapter()->handle(), &memInfo);
++    m_astreaBudgetRefresh = std::chrono::steady_clock::now();
+ 
+     for (uint32_t i = 0; i < m_memHeapCount; i++) {
+       if (memBudget.heapBudget[i]) {
+--- a/src/dxvk/dxvk_memory.h
++++ b/src/dxvk/dxvk_memory.h
+@@ -1447,6 +1447,7 @@
+     alignas(CACHE_LINE_SIZE)
+     high_resolution_clock::time_point m_taskDeadline = { };
+     std::array<DxvkMemoryStats, VK_MAX_MEMORY_HEAPS> m_adapterHeapStats = { };
++    std::chrono::steady_clock::time_point m_astreaBudgetRefresh = { };
+ 
+     alignas(CACHE_LINE_SIZE)
+     dxvk::mutex               m_resourceMutex;

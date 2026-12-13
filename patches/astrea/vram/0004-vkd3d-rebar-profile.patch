@@ -1,0 +1,22 @@
+--- a/libs/vkd3d/resource.c
++++ b/libs/vkd3d/resource.c
+@@ -11048,6 +11048,9 @@
+     VkMemoryPropertyFlags flags;
+     uint32_t heap_index;
+     uint32_t i;
++    char env[8];
++    bool extended_budget = device->device_info.vulkan_1_2_properties.driverID == VK_DRIVER_ID_NVIDIA_PROPRIETARY &&
++            vkd3d_get_env_var("ASTREA_VKD3D_REBAR_1_8", env, sizeof(env)) && !strcmp(env, "1");
+ 
+     info->rebar_budget_mask = 0;
+ 
+@@ -11075,7 +11078,8 @@
+              * The driver will limit us naturally.
+              * All ReBAR enabled memory types share the same budget. */
+             info->rebar_budget_mask |= 1u << i;
+-            info->rebar_budget = device->memory_properties.memoryHeaps[heap_index].size / 16;
++            info->rebar_budget = device->memory_properties.memoryHeaps[heap_index].size /
++                    (extended_budget ? 8 : 16);
+             info->rebar_current = 0;
+         }
+     }

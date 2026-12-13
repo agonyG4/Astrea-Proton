@@ -1,0 +1,12 @@
+--- a/src/dxvk/dxvk_memory.cpp
++++ b/src/dxvk/dxvk_memory.cpp
+@@ -2777,7 +2777,8 @@
+     // anything as we're likely able to service subsequent allocations.
+     DxvkMemoryStats heapStats = getMemoryStats(type.heap->index);
+ 
+-    if (heapStats.memoryAllocated + pool.maxChunkSize < heapStats.memoryBudget)
++    if (heapStats.memoryAllocated <= heapStats.memoryBudget
++     && pool.maxChunkSize <= heapStats.memoryBudget - heapStats.memoryAllocated)
+       return;
+ 
+     // If there's an empty chunk of the maximum allowed size, there's

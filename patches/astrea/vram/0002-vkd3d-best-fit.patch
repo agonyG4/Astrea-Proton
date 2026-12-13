@@ -1,0 +1,64 @@
+--- a/libs/vkd3d/memory.c
++++ b/libs/vkd3d/memory.c
+@@ -1731,7 +1731,7 @@
+ }
+ 
+ static HRESULT vkd3d_memory_chunk_allocate_range(struct vkd3d_memory_chunk *chunk, const VkMemoryRequirements *memory_requirements,
+-        struct vkd3d_memory_allocation *allocation)
++        struct vkd3d_memory_allocation *allocation, bool best_fit)
+ {
+     struct vkd3d_memory_free_range *pick_range;
+     VkDeviceSize l_length, r_length;
+@@ -1760,7 +1760,7 @@
+ 
+         /* Alignment is almost always going to be 64 KiB, so
+          * don't worry too much about misalignment gaps here */
+-        if (!pick_range || range->length > pick_range->length)
++        if (!pick_range || (best_fit ? range->length < pick_range->length : range->length > pick_range->length))
+         {
+             pick_index = i;
+             pick_range = range;
+@@ -1943,6 +1943,7 @@
+ 
+ HRESULT vkd3d_memory_allocator_init(struct vkd3d_memory_allocator *allocator, struct d3d12_device *device)
+ {
++    char env[8];
+     int rc;
+ 
+     memset(allocator, 0, sizeof(*allocator));
+@@ -1950,6 +1951,7 @@
+     if ((rc = pthread_mutex_init(&allocator->mutex, NULL)))
+         return hresult_from_errno(rc);
+ 
++    allocator->astrea_best_fit = vkd3d_get_env_var("ASTREA_VKD3D_BEST_FIT", env, sizeof(env)) && !strcmp(env, "1");
+     vkd3d_va_map_init(&allocator->va_map);
+     return S_OK;
+ }
+@@ -2089,7 +2091,7 @@
+         if (!(type_mask & (1u << chunk->allocation.device_allocation.vk_memory_type)))
+             continue;
+ 
+-        if (SUCCEEDED(hr = vkd3d_memory_chunk_allocate_range(chunk, memory_requirements, allocation)))
++        if (SUCCEEDED(hr = vkd3d_memory_chunk_allocate_range(chunk, memory_requirements, allocation, allocator->astrea_best_fit)))
+             return hr;
+     }
+ 
+@@ -2100,7 +2102,7 @@
+             explicit_global_buffer_usage, memory_requirements->size, &chunk)))
+         return hr;
+ 
+-    return vkd3d_memory_chunk_allocate_range(chunk, memory_requirements, allocation);
++    return vkd3d_memory_chunk_allocate_range(chunk, memory_requirements, allocation, allocator->astrea_best_fit);
+ }
+ 
+ void vkd3d_free_memory(struct d3d12_device *device, struct vkd3d_memory_allocator *allocator,
+--- a/libs/vkd3d/vkd3d_private.h
++++ b/libs/vkd3d/vkd3d_private.h
+@@ -994,6 +994,7 @@
+ struct vkd3d_memory_allocator
+ {
+     pthread_mutex_t mutex;
++    bool astrea_best_fit;
+ 
+     struct vkd3d_memory_chunk **chunks;
+     size_t chunks_size;
