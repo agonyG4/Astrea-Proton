@@ -111,22 +111,27 @@ def evidence(windows):
 def read_internal(path):
     groups={}
     malformed=0
-    for line in Path(path).open(encoding="utf-8",errors="replace"):
-        m=MARKER.search(line)
-        if not m:continue
-        try:
-            row,_=json.JSONDecoder().raw_decode(line[m.end():])
-            kind=m[1]
-            dx=kind.startswith("ASTREA_DXVK")
-            identity=(row["device"],) if dx else (row["tid"],row["start_ns"])
-            clock="steady_us" if dx else "steady_ns"
-            key=(kind,*identity)
-            if "_MEMORY_" in kind:key+= (row["heap"],)
-            if not all(number(v) and v>=0 for v in (*identity,row[clock])):
-                raise ValueError("invalid identity/time")
-            groups.setdefault(key,[]).append(row)
-        except (ValueError,KeyError,TypeError):
-            malformed+=1
+    with Path(path).open(encoding="utf-8",errors="replace") as stream:
+        for line in stream:
+            m=MARKER.search(line)
+            if not m:continue
+            try:
+                row,_=json.JSONDecoder().raw_decode(line[m.end():])
+                kind=m[1]
+                dx=kind.startswith("ASTREA_DXVK")
+                identity=(row["device"],) if dx else (row["tid"],row["start_ns"])
+                clock="steady_us" if dx else "steady_ns"
+                key=(kind,*identity)
+                if "_MEMORY_" in kind:
+                    heap=row["heap"]
+                    if type(heap) is not int or not 0<=heap<16:
+                        raise ValueError("invalid heap index")
+                    key+=(heap,)
+                if not all(type(v) is int and v>=0 for v in (*identity,row[clock])):
+                    raise ValueError("invalid identity/time")
+                groups.setdefault(key,[]).append(row)
+            except (ValueError,KeyError,TypeError):
+                malformed+=1
     result=[]
     for key,rows in sorted(groups.items()):
         kind=key[0]
