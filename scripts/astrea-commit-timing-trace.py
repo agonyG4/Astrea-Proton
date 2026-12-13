@@ -18,6 +18,7 @@ def stamp(hi, lo, ns):
 
 def analyze(lines):
     timers, targets, active = {}, {}, {}
+    ambiguous = set()
     pending = defaultdict(list)
     clocks, counts, deltas = {}, Counter(), defaultdict(list)
     patterns = {
@@ -64,6 +65,7 @@ def analyze(lines):
             presentation, surface, feedback = g
             if feedback in active:
                 counts["duplicate_feedback"] += 1
+                ambiguous.add(feedback)
                 continue
             active[feedback] = (surface, presentation, None, False)
             pending[surface].append(feedback)
@@ -83,6 +85,12 @@ def analyze(lines):
         elif kind == "terminal":
             fid, result, args = g
             entry = active.pop(fid, None)
+            if fid in ambiguous:
+                ambiguous.remove(fid)
+                counts["ambiguous_terminal_excluded"] += 1
+                if entry is not None and not entry[3]:
+                    pending[entry[0]].remove(fid)
+                continue
             if entry is None:
                 counts["unmatched_terminal"] += 1
                 continue
@@ -111,6 +119,7 @@ def analyze(lines):
             delta = actual - target
             deltas[surface].append(delta)
             if delta < 0: counts["early_feedback"] += 1
+    counts["pending_ambiguous_feedback"] = len(ambiguous)
     counts["pending_feedback"] = len(active)
     counts["pending_timed_feedback"] = sum(x[2] is not None for x in active.values())
     return {"counts": dict(counts), "clock_ids": sorted(set(clocks.values())),

@@ -18,10 +18,12 @@ Self-test passed. Existing native NVIDIA capture, not a Reflex game:
 ```json
 {
   "counts": {
-    "untimed_presented": 2,
+    "untimed_presented": 1,
     "timed_commits": 237,
     "duplicate_feedback": 1,
+    "ambiguous_terminal_excluded": 1,
     "timed_presented": 232,
+    "pending_ambiguous_feedback": 0,
     "pending_feedback": 5,
     "pending_timed_feedback": 4
   },
@@ -43,3 +45,6 @@ Self-test passed. Existing native NVIDIA capture, not a Reflex game:
 Full compiled Wine game A/B with real markers and KMS trace remains
 pending. T6.4 integration is observability and ownership verification;
 no measured scheduling improvement or new compositor pacing policy.
+
+Duplicate active feedback IDs are quarantined until their terminal event;
+ambiguous matches are excluded, not counted as successful presentation.
