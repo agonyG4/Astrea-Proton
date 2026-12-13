@@ -1,0 +1,58 @@
+--- a/src/dxvk/dxvk_options.h
++++ b/src/dxvk/dxvk_options.h
+@@ -13,6 +13,7 @@
+ 
+     /// Enable debug utils
+     bool enableDebugUtils = false;
++    bool astreaLowMemory = false;
+ 
+     /// Enable memory defragmentation
+     Tristate enableMemoryDefrag = Tristate::Auto;
+--- a/src/dxvk/dxvk_options.cpp
++++ b/src/dxvk/dxvk_options.cpp
+@@ -29,6 +29,8 @@
+     lowerSinCos           = config.getOption<Tristate>("dxvk.lowerSinCos",            Tristate::Auto);
+     tilerMode             = config.getOption<Tristate>("dxvk.tilerMode",              Tristate::Auto);
+ 
++    astreaLowMemory = config.getOption<bool>("dxvk.astreaLowMemory", false);
++
+     auto budget = config.getOption<int32_t>("dxvk.maxMemoryBudget", 0);
+     maxMemoryBudget = VkDeviceSize(std::max(budget, 0)) << 20u;
+   }
+--- a/src/d3d11/d3d11_initializer.cpp
++++ b/src/d3d11/d3d11_initializer.cpp
+@@ -359,7 +359,8 @@
+       return DxvkBufferSlice();
+ 
+     VkDeviceSize alignedSize = dxvk::align(Size, StagingBufferAlignment);
+-    VkDeviceSize maxPending = std::max<VkDeviceSize>(alignedSize, MaxMemoryInFlight);
++    const VkDeviceSize limit = m_device->config().astreaLowMemory ? MaxMemoryInFlight / 2u : MaxMemoryInFlight;
++    VkDeviceSize maxPending = std::max<VkDeviceSize>(alignedSize, limit);
+ 
+     { std::unique_lock lock(m_mutex);
+ 
+--- a/src/d3d11/d3d11_context_imm.cpp
++++ b/src/d3d11/d3d11_context_imm.cpp
+@@ -1151,18 +1151,20 @@
+ 
+ 
+   void D3D11ImmediateContext::ThrottleAllocation() {
++    const VkDeviceSize limit = m_device->config().astreaLowMemory
++      ? D3D11Initializer::MaxMemoryInFlight / 2u : D3D11Initializer::MaxMemoryInFlight;
+     DxvkStagingBufferStats stats = GetStagingMemoryStatistics();
+ 
+     VkDeviceSize stagingMemoryInFlight = stats.allocatedTotal - m_stagingBufferFence->value();
+ 
+-    if (stagingMemoryInFlight > stats.allocatedSinceLastReset + D3D11Initializer::MaxMemoryInFlight) {
++    if (stagingMemoryInFlight > stats.allocatedSinceLastReset + limit) {
+       // Stall calling thread to avoid situation where we keep growing the staging
+       // buffer indefinitely, but ignore the newly allocated amount so that we don't
+       // wait for the GPU to go fully idle in case of a large allocation.
+       ExecuteFlush(GpuFlushType::ExplicitFlush, nullptr, false);
+ 
+       m_device->waitForFence(*m_stagingBufferFence, stats.allocatedTotal -
+-        stats.allocatedSinceLastReset - D3D11Initializer::MaxMemoryInFlight);
++        stats.allocatedSinceLastReset - limit);
+     } else if (stats.allocatedSinceLastReset >= D3D11Initializer::MaxMemoryPerSubmission) {
+       // Flush somewhat aggressively if there's a lot of memory in flight
+       ExecuteFlush(GpuFlushType::ExplicitFlush, nullptr, false);

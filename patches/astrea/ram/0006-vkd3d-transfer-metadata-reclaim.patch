@@ -1,0 +1,44 @@
+--- a/libs/vkd3d/memory.c
++++ b/libs/vkd3d/memory.c
+@@ -40,6 +40,7 @@
+     size_t i, tracked_resource_size, tracked_resource_count;
+     struct vkd3d_memory_transfer_queue *queue = userdata;
+     bool running = true;
++    unsigned int small_batches = 0;
+ 
+     tracked_resources = NULL;
+     tracked_resource_size = 0;
+@@ -82,6 +83,22 @@
+             else
+                 running = false;
+         }
++
++        /* Release private metadata after sustained low use of a large
++         * allocation. The producer cannot access this swapped-out array. */
++        if (tracked_resource_size >= (1u << 20) / sizeof(*tracked_resources) &&
++                tracked_resource_count <= tracked_resource_size / 4)
++        {
++            if (++small_batches >= 8)
++            {
++                vkd3d_free(tracked_resources);
++                tracked_resources = NULL;
++                tracked_resource_size = 0;
++                small_batches = 0;
++            }
++        }
++        else
++            small_batches = 0;
+     }
+ 
+     vkd3d_free(tracked_resources);
+@@ -107,7 +124,9 @@
+     entry->resource = resource;
+     entry->semaphore_value = semaphore_value;
+ 
+-    pthread_cond_signal(&queue->cond);
++    /* Single consumer waits on nonempty count under the same mutex. */
++    if (queue->tracked_resource_count == 1)
++        pthread_cond_signal(&queue->cond);
+ }
+ 
+ void vkd3d_memory_transfer_queue_cleanup(struct vkd3d_memory_transfer_queue *queue)

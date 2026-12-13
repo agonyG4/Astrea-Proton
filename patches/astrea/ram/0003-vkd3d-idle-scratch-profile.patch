@@ -1,0 +1,26 @@
+--- a/libs/vkd3d/device.c
++++ b/libs/vkd3d/device.c
+@@ -10658,6 +10658,23 @@
+      * Tuned for Starfield which is the "worst case scenario" so far. */
+     device->scratch_pools[VKD3D_SCRATCH_POOL_KIND_INDIRECT_PREPROCESS].scratch_buffer_size =
+             VKD3D_SCRATCH_BUFFER_COUNT_INDIRECT_PREPROCESS;
++
++    /* Limit only returned (idle) scratch buffers, never active allocations.
++     * Keep at least four blocks for reuse even with huge NVIDIA DGC blocks. */
++    {
++        char env[8];
++        if (vkd3d_get_env_var("ASTREA_VKD3D_LOW_MEMORY", env, sizeof(env)) && !strcmp(env, "1"))
++        {
++            for (i = 0; i < VKD3D_SCRATCH_POOL_KIND_COUNT; i++)
++            {
++                struct d3d12_device_scratch_pool *pool = &device->scratch_pools[i];
++                VkDeviceSize budget = i == VKD3D_SCRATCH_POOL_KIND_INDIRECT_PREPROCESS ?
++                        (128ull << 20) : (16ull << 20);
++                pool->scratch_buffer_size = min(pool->scratch_buffer_size,
++                        max(4ull, budget / pool->block_size));
++            }
++        }
++    }
+ }
+ 
+ static HRESULT d3d12_device_create_sparse_init_timeline(struct d3d12_device *device)

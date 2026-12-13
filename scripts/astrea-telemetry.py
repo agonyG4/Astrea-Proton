@@ -149,12 +149,28 @@ def process_stat(pid):
     except (OSError, IndexError, ValueError):
         return None
 
+def process_memory(pid):
+    """Optional PSS/SwapPss; expensive page-table walk, not part of default sampling."""
+    wanted = {"Pss", "Private_Clean", "Private_Dirty", "Swap", "SwapPss"}
+    try:
+        result = {}
+        for line in (PROC / str(pid) / "smaps_rollup").read_text().splitlines():
+            key, _, value = line.partition(":")
+            if key in wanted:
+                fields = value.split()
+                if len(fields) == 2 and fields[1] == "kB":
+                    result[key + "_bytes"] = int(fields[0]) * 1024
+        return result or None
+    except (OSError, ValueError):
+        return None
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--output", required=True, type=Path)
     p.add_argument("--duration", type=float, default=60)
     p.add_argument("--interval", type=float, default=1)
     p.add_argument("--pid", type=int, action="append", default=[])
+    p.add_argument("--pss", action="store_true", help="opt-in smaps_rollup sampling for explicit PIDs")
     p.add_argument("--gpu", type=int, default=0)
     p.add_argument("--label", default="unlabeled")
     args = p.parse_args()
@@ -191,7 +207,7 @@ def main():
                       kernel=platform.release(), logical_cpus=os.cpu_count(),
                       page_bytes=PAGE, clock_ticks_per_s=HZ,
                       gpu_index=args.gpu, nvml_available=gpu is not None,
-                      pids=sorted(set(args.pid))))
+                      pss_enabled=args.pss, pids=sorted(set(args.pid))))
             old_cpu = cpu_ticks()
             old_proc = {pid: process_stat(pid) for pid in set(args.pid)}
             old_t = t0
@@ -214,6 +230,13 @@ def main():
                         delta = now["cpu_ticks"] - prev["cpu_ticks"]
                         if delta >= 0:
                             now["cpu_pct_one_core"] = round(100*delta/HZ/(t-old_t), 3)
+                    if now and args.pss:
+                        memory = process_memory(pid)
+                        identity = process_stat(pid)
+                        if not identity or identity["start_ticks"] != now["start_ticks"]:
+                            now = None
+                        else:
+                            now["memory_detail"] = memory
                     procs[str(pid)] = now
                     # A disappeared process is not silently reattached.
                     old_proc[pid] = now if prev is not None else None
