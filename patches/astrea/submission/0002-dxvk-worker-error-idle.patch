@@ -1,0 +1,123 @@
+--- a/src/dxvk/dxvk_queue.cpp
++++ b/src/dxvk/dxvk_queue.cpp
+@@ -125,6 +125,48 @@
+   void DxvkSubmissionQueue::setSubmissionTimeout(uint64_t timeout) {
+     std::unique_lock<dxvk::mutex> lock(m_mutex);
+     m_submissionTimeout = timeout;
++  }
++
++
++  void DxvkSubmissionQueue::recordError(VkResult status) {
++    // Device loss must not be overwritten by a concurrent non-loss error.
++    VkResult previous = m_lastError.load();
++    while (previous != VK_ERROR_DEVICE_LOST
++        && !m_lastError.compare_exchange_weak(previous, status)) { }
++  }
++
++
++  VkResult DxvkSubmissionQueue::recoverDeviceIdle() {
++    // Never call DxvkDevice::waitForIdle from a queue worker: it waits
++    // for the worker's own pending entries. Serialize only with Vulkan
++    // queue access, leaving the internal queue mutex unlocked.
++    auto vk = m_device->vkd();
++    lockDeviceQueue();
++
++    VkResult status;
++    bool logged = false;
++
++    for (;;) {
++      status = vk->vkDeviceWaitIdle(vk->device());
++
++      if (status == VK_SUCCESS || status == VK_ERROR_DEVICE_LOST)
++        break;
++
++      // An unsuccessful idle wait is not evidence of GPU completion.
++      // Keep the entry alive and avoid retrying in a tight loop.
++      if (!logged) {
++        Logger::err(str::format("DxvkSubmissionQueue: Device idle recovery failed: ", status));
++        logged = true;
++      }
++
++      std::this_thread::sleep_for(std::chrono::milliseconds(50));
++    }
++
++    if (status == VK_ERROR_DEVICE_LOST)
++      recordError(status);
++
++    unlockDeviceQueue();
++    return status;
+   }
+ 
+ 
+@@ -170,17 +212,31 @@
+           m_callback(false);
+       }
+ 
++      bool doForward = (status == VK_SUCCESS) ||
++        (entry.present.presenter && status != VK_ERROR_DEVICE_LOST);
++
++      if (!doForward) {
++        recordError(status);
++
++        if (status != VK_ERROR_DEVICE_LOST) {
++          Logger::err(str::format("DxvkSubmissionQueue: Command submission failed: ", status));
++          recoverDeviceIdle();
++
++          // A partially submitted command list can now be retired by the
++          // normal completion worker. Keep internal fence notification and
++          // resource release in submission order, not on the submit thread.
++          doForward = entry.submit.cmdList != nullptr;
++        }
++      }
++
+       if (entry.timeline)
+         m_submitTimeline.signal(entry.timeline);
+ 
+       if (status == VK_ERROR_DEVICE_LOST && m_checkpoints)
+         m_checkpoints->printHangInfo();
+ 
+-      // On success, pass it on to the queue thread
++      // On success or after recovery, pass it on to the queue thread.
+       { std::unique_lock<dxvk::mutex> lock(m_mutex);
+-
+-        bool doForward = (status == VK_SUCCESS) ||
+-          (entry.present.presenter && status != VK_ERROR_DEVICE_LOST);
+ 
+         if (doForward) {
+           const bool wake = m_finishQueue.empty();
+@@ -189,10 +245,6 @@
+             m_finishReadyCond.notify_one();
+         } else {
+           Logger::err(str::format("DxvkSubmissionQueue: Command submission failed: ", status));
+-          m_lastError = status;
+-
+-          if (status != VK_ERROR_DEVICE_LOST)
+-            m_device->waitForIdle();
+         }
+ 
+         m_submitQueue.pop();
+@@ -263,10 +315,10 @@
+           m_checkpoints->printHangInfo();
+ 
+         if (status != VK_SUCCESS) {
+-          m_lastError = status;
++          recordError(status);
+ 
+           if (status != VK_ERROR_DEVICE_LOST)
+-            m_device->waitForIdle();
++            recoverDeviceIdle();
+         }
+       } else if (entry.present.presenter != nullptr) {
+         // Signal the frame and then immediately destroy the reference.
+--- a/src/dxvk/dxvk_queue.h
++++ b/src/dxvk/dxvk_queue.h
+@@ -204,6 +204,9 @@
+ 
+     uint64_t                    m_submissionTimeout = 5'000'000'000ull;
+ 
++    void recordError(VkResult status);
++    VkResult recoverDeviceIdle();
++
+     void submitCmdLists();
+ 
+     void finishCmdLists();
