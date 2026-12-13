@@ -52,4 +52,33 @@ class Test(unittest.TestCase):
     def test_bad_clock(self):
         with self.assertRaises(ValueError):
             b.host_windows({},[sample(1)],[(0,10),(1000000000,10)],None)
+    def test_host_integrity(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/"host.jsonl"
+            records=[{"type":"metadata","schema":1},sample(1),
+                     {"type":"summary","samples":1,"elapsed_s":1.1,"skipped_intervals":0,"interrupted":False}]
+            def write(rows):
+                p.write_text("".join(json.dumps(row)+"\n" for row in rows))
+            write(records)
+            meta, rows=b.read_host(p)
+            self.assertEqual(len(rows),1)
+            self.assertFalse(meta["capture_summary"]["interrupted"])
+            write(records[:-1])
+            with self.assertRaises(ValueError):b.read_host(p)
+            write(records[:-1]+[dict(records[-1],samples=2)])
+            with self.assertRaises(ValueError):b.read_host(p)
+            write(records[:1]+[dict(sample(1),gpu=[])]+records[-1:])
+            with self.assertRaises(ValueError):b.read_host(p)
+    def test_unknown_signals(self):
+        w=b.host_windows({},[{"elapsed_s":1,"dt_s":1,"gpu":{"gpu_busy_pct":150}}])
+        self.assertEqual(w[0]["flags"],[])
+        signals=b.evidence(w)["signals"]
+        self.assertEqual(signals["gpu_saturation"]["unknown_windows"],1)
+        self.assertIsNone(signals["gpu_saturation"]["observed_seconds"])
+    def test_unknown_counters(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/"dx.log"
+            p.write_text('ASTREA_DXVK_V1 {"device":1,"steady_us":1}\n')
+            r=b.read_internal(p)
+            self.assertIsNone(r["streams"][0]["counter_deltas"]["presents"]["sum"])
 if __name__=="__main__":unittest.main()

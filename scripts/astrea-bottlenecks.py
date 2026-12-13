@@ -19,7 +19,9 @@ def load_frames_module():
     return module
 
 def number(value):
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    if type(value) is int:
+        return True
+    return type(value) is float and math.isfinite(value)
 
 def ratio(a,b):
     return a/b if number(a) and number(b) and a >= 0 and b > 0 else None
@@ -28,19 +30,50 @@ def delta(a,b):
     return b-a if number(a) and number(b) and b >= a >= 0 else None
 
 def read_host(path):
-    records = [json.loads(x) for x in Path(path).read_text().splitlines() if x.strip()]
+    records = []
+    with Path(path).open(encoding="utf-8") as stream:
+        for line in stream:
+            if line.strip():
+                row = json.loads(line)
+                if not isinstance(row, dict):
+                    raise ValueError("host record must be an object")
+                records.append(row)
     if not records or records[0].get("type") != "metadata" or records[0].get("schema") != 1:
         raise ValueError("unsupported host telemetry metadata")
-    samples = [x for x in records[1:] if x.get("type") == "sample"]
+    if records[-1].get("type") != "summary":
+        raise ValueError("incomplete host capture: missing final summary")
+    samples = records[1:-1]
+    summary = records[-1]
+    if any(x.get("type") != "sample" for x in samples):
+        raise ValueError("unexpected host record order")
+    if type(summary.get("samples")) is not int or summary["samples"] != len(samples):
+        raise ValueError("host summary sample count mismatch")
+    if not samples:
+        raise ValueError("no host samples")
     previous = 0
     for row in samples:
         t, dt = row.get("elapsed_s"), row.get("dt_s")
         if not number(t) or not number(dt) or t <= previous or dt <= 0 or abs(t-previous-dt)>0.01:
             raise ValueError("invalid host sampling cadence")
+        for key in ("gpu", "cpu_busy_pct", "memory", "pressure", "vmstat", "processes", "zram"):
+            if row.get(key) is not None and not isinstance(row[key], dict):
+                raise ValueError("invalid host field: " + key)
         previous = t
-    if not samples:
-        raise ValueError("no host samples")
-    return records[0], samples
+    elapsed = summary.get("elapsed_s")
+    if not number(elapsed) or elapsed < previous:
+        raise ValueError("invalid host summary elapsed time")
+    skipped = summary.get("skipped_intervals")
+    if type(skipped) is not int or skipped < 0 or type(summary.get("interrupted")) is not bool:
+        raise ValueError("invalid host summary status")
+    meta = dict(records[0], capture_summary=summary)
+    return meta, samples
+
+def percent(value):
+    return value if number(value) and 0 <= value <= 100 else None
+
+def bounded_fraction(value):
+    return value if value is not None and 0 <= value <= 1 else None
+
 
 def host_windows(meta,samples,frames=None,offset=None):
     if frames is not None and not number(offset):
@@ -52,17 +85,17 @@ def host_windows(meta,samples,frames=None,offset=None):
     for s in samples:
         t, dt = s["elapsed_s"], s["dt_s"]
         g, mem, cpus = s.get("gpu") or {},s.get("memory") or {},s.get("cpu_busy_pct") or {}
-        gpu = g.get("gpu_busy_pct")
-        cores = [v for k,v in cpus.items() if k.startswith("cpu") and k[3:].isdigit() and number(v)]
+        gpu = percent(g.get("gpu_busy_pct"))
+        cores = [v for k,v in cpus.items() if k.startswith("cpu") and k[3:].isdigit() and percent(v) is not None]
         core = max(cores,default=None)
-        vram = ratio(g.get("vram_used_bytes"),g.get("vram_total_bytes"))
-        ram = ratio(mem.get("MemAvailable_bytes"),mem.get("MemTotal_bytes"))
+        vram = bounded_fraction(ratio(g.get("vram_used_bytes"),g.get("vram_total_bytes")))
+        ram = bounded_fraction(ratio(mem.get("MemAvailable_bytes"),mem.get("MemTotal_bytes")))
         stalls = None
         swap = None
         if previous:
             p0,p1 = previous.get("pressure") or {},s.get("pressure") or {}
             d = delta(p0.get("memory_some_us"),p1.get("memory_some_us"))
-            stalls = d/(dt*1e6) if d is not None else None
+            stalls = bounded_fraction(d/(dt*1e6)) if d is not None else None
             v0,v1 = previous.get("vmstat") or {},s.get("vmstat") or {}
             d = delta(v0.get("pswpin"),v1.get("pswpin"))
             page = meta.get("page_bytes")
@@ -100,13 +133,31 @@ def evidence(windows):
     # Durations for sampled signals, not a percentage of hardware limit.
     covered=[w for w in windows if w["frame_window"] is not None]
     slow=[w for w in covered if w["frame_window"]["slow_frames"]>0]
-    flags=sorted({k for w in windows for k in w["flags"]})
-    return {"host_windows":len(windows),"aligned_windows":len(covered),"slow_frame_windows":len(slow),
-            "signals":{k:{"observed_windows":sum(k in w["flags"] for w in windows),
-                          "observed_seconds":sum(w["dt_s"] for w in windows if k in w["flags"]),
-                          "slow_windows_with_signal":sum(k in w["flags"] for w in slow),
-                          "other_aligned_windows_with_signal":sum(k in w["flags"] for w in covered if not w["frame_window"]["slow_frames"])}
-                       for k in flags}}
+    requirements = {
+        "gpu_saturation": ("gpu_busy_pct",),
+        "possible_cpu_limit": ("gpu_busy_pct", "max_logical_cpu_pct"),
+        "high_global_vram": ("global_vram_fraction",),
+        "low_available_ram": ("available_ram_fraction",),
+        "memory_stalls": ("memory_stall_fraction",),
+        "swap_in_activity": ("swap_in_mib_s",),
+    }
+    signals = {}
+    for name, fields in requirements.items():
+        known = [w for w in windows if all(w.get(f) is not None for f in fields)]
+        observed = [w for w in known if name in w["flags"]]
+        signals[name] = {
+            "valid_windows": len(known),
+            "unknown_windows": len(windows)-len(known),
+            "observed_windows": len(observed),
+            "observed_seconds": sum(w["dt_s"] for w in observed) if known else None,
+            "slow_windows_with_signal": sum(name in w["flags"] for w in slow),
+            "other_aligned_windows_with_signal": sum(name in w["flags"] for w in covered
+                                                      if not w["frame_window"]["slow_frames"]),
+        }
+    return {"host_windows":len(windows),"aligned_windows":len(covered),
+            "slow_frame_windows":len(slow),
+            "empty_aligned_windows":sum(w["frame_window"]["frames"]==0 for w in covered),
+            "signals":signals}
 
 def read_internal(path):
     groups={}
@@ -154,7 +205,7 @@ def read_internal(path):
             summary["counter_deltas"]={}
             for k in keys:
                 pairs=[delta(a.get(k),b.get(k)) if b[clock]>a[clock] else None for a,b in zip(rows,rows[1:])]
-                summary["counter_deltas"][k]={"sum":sum(v for v in pairs if v is not None),
+                summary["counter_deltas"][k]={"sum":sum(v for v in pairs if v is not None) if any(v is not None for v in pairs) else None,
                     "valid_intervals":sum(v is not None for v in pairs),"unknown_or_reset_intervals":sum(v is None for v in pairs)}
             if not dx:
                 summary["peak_pending"]=max((r["peak_pending"] for r in rows if number(r.get("peak_pending"))),default=None)
@@ -181,6 +232,7 @@ def main():
             ft.analyze(frames)
         windows=host_windows(meta,samples,frames,args.frame_offset_s)
         report={"schema":1,"label":meta.get("label"),"frame_offset_s":args.frame_offset_s,
+                "capture_summary":meta["capture_summary"],
                 "evidence":evidence(windows),"windows":windows,
                 "internal":[read_internal(x) for x in args.internal],
                 "limitations":["heuristic indicators, not causal diagnosis or proof of game bottleneck",

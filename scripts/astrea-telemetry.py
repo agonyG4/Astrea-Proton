@@ -160,9 +160,9 @@ def main():
     args = p.parse_args()
     import math
     if not math.isfinite(args.duration) or not math.isfinite(args.interval) or not (
-        0.25 <= args.interval <= 60 and 0 < args.duration <= 86400
+        0.25 <= args.interval <= 60 and args.interval <= args.duration <= 86400
     ) or args.gpu < 0 or any(pid <= 0 for pid in args.pid):
-        p.error("interval 0.25–60 s, duration 0–86400 s, positive PIDs and GPU index >= 0")
+        p.error("interval 0.25–60 s, duration >= interval and <= 86400 s, positive PIDs and GPU index >= 0")
     stop = False
     def request_stop(*_):
         nonlocal stop
@@ -177,12 +177,17 @@ def main():
         except (OSError, AttributeError, RuntimeError) as exc:
             print("NVML unavailable:", exc, file=sys.stderr)
         try:
-            t0 = time.monotonic()
+            before = time.monotonic_ns()
+            wall_start = time.time_ns()
+            after = time.monotonic_ns()
+            monotonic_start = (before + after) // 2
+            t0 = monotonic_start / 1e9
             cpu0 = time.process_time()
             def emit(record):
                 f.write(json.dumps(record, separators=(",", ":"), allow_nan=False) + "\n")
             emit(dict(type="metadata", schema=1, label=args.label, interval_s=args.interval,
-                      duration_s=args.duration, wall_start_ns=time.time_ns(),
+                      duration_s=args.duration, wall_start_ns=wall_start,
+                      monotonic_start_ns=monotonic_start, clock_pair_span_ns=after-before,
                       kernel=platform.release(), logical_cpus=os.cpu_count(),
                       page_bytes=PAGE, clock_ticks_per_s=HZ,
                       gpu_index=args.gpu, nvml_available=gpu is not None,

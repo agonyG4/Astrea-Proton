@@ -44,3 +44,9 @@ scripts/astrea-bottlenecks.py validates the host collector and reports windowed 
     scripts/astrea-bottlenecks.py --host run.jsonl --frames frames.csv --per-frame --frame-offset-s 2.0 --internal dxvk.log vkd3d.log --output evidence.json
 
 The example offset is illustrative, not a universal constant. Six synthetic tests and a three-second live host-only smoke test passed. No real game correlation yet. Cap/VSync, other processes, sampling lag and instrumentation overhead may confound interpretation. No automatic settings changes or tuning are performed.
+
+## P3.7 — Audit and capture integrity
+
+Require ordered host metadata/sample/summary records, matching sample counts, valid elapsed time and sampling cadence. Incomplete captures are rejected instead of silently treated as complete. Gracefully interrupted captures retain their explicit summary status. Reports expose valid and unknown windows for every heuristic; unknown cumulative counters return null rather than zero. Reject invalid percentages, fractions and malformed container fields. The host collector now pairs wall and monotonic origins, recording the pair's acquisition span; this does not establish a shared epoch for Wine/DXVK or MangoHud. Explicit frame offset is still required. Reject durations shorter than the sample interval. No automatic settings changes.
+
+Seven frametime and nine bottleneck unit tests passed with ResourceWarning promoted to error. A ten-second host smoke test verified capture integrity, NVML and summary output. These are not real game benchmarks. Full integrated DLL link, runtime logging, clock alignment to internal traces, sampling overhead under game load, GPU execution/residency measurement and A/B validation remain open. The reference build remains stopped at the user's request.
