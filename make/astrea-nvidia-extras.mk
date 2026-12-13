@@ -12,13 +12,18 @@ $(foreach m,$(ASTREA_NVIDIA_MODULES),$(if $(wildcard $(SRCDIR)/nvidia-libs/$(m)/
 
 # Keep fake PE and Winelib pairs in a distinct package path. Runtime loading
 # must be explicit until the compatibility and prefix lifecycle tests pass.
+# Refresh Wine headers in the staging tree, not the submodule.
+$(foreach m,$(ASTREA_NVIDIA_MODULES),$(eval $(call toupper,astrea-$(m))_SOURCE_ARGS := --exclude=/include/wine/))
 define astrea-nvidia-relay
 $(eval $(call rules-source,astrea-$(1),$(SRCDIR)/nvidia-libs/$(1)))
 $$(OBJ)/.astrea-$(1)-post-source: $$(OBJ)/.astrea-$(1)-source $$(OBJ)/.wine-wine-requests
-	@set -e; for f in "$$(OBJ)/src-astrea-$(1)/include/wine/"*; do \
+	@set -e; mkdir -p "$$(OBJ)/src-astrea-$(1)/include/wine"; \
+	for f in "$$(SRCDIR)/nvidia-libs/$(1)/include/wine/"*; do \
 		test -f "$$$$f" || continue; \
 		name=$$$$(basename "$$$$f"); \
-		test -f "$$(WINE_SRC)/include/wine/$$$$name" && cp "$$(WINE_SRC)/include/wine/$$$$name" "$$$$f"; \
+		if test -f "$$(WINE_SRC)/include/wine/$$$$name"; then \
+			cp "$$(WINE_SRC)/include/wine/$$$$name" "$$(OBJ)/src-astrea-$(1)/include/wine/$$$$name"; \
+		else cp "$$$$f" "$$(OBJ)/src-astrea-$(1)/include/wine/$$$$name"; fi; \
 	done
 	touch $$@
 

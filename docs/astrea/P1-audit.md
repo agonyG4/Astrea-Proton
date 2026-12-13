@@ -8,3 +8,5 @@ Audit reference: 330a380. Baseline is still building at 70546c9. Do not switch s
 - NVIDIA wrapper rules remain experimental: no tested runtime prefix activation for CUDA/NVENC/OptiX. NVML still needs real Wine SDK build and clean package verification. Optional wrapper outputs can persist in dist; do not compare configurations in reused dist without verifying package contents.
 - Full GE media backend and EM Wayland changes require rebase; do not imply they were integrated. Protonfixes deliberately omitted.
 - No measured performance gain yet. Next gate is complete build, fresh disposable prefix smoke test, baseline preservation, followed by one-variable A/B.
+
+Follow-up: passed dry-run expansion of all five NVIDIA configure targets using actual upstream source/common Make macros. Exclude generated NVML outputs and refreshed Wine headers from source-sync comparisons, pass optional NVIDIA flags explicitly through the SDK Make invocation, and refuse disabling a wrapper while its old artifacts remain in dist. Refuse staged edits when applying patches. These are static/build-infrastructure tests, not a successful runtime compilation.

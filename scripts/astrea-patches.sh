@@ -61,6 +61,7 @@ fi
 # Preflight every component before writing any source. Capture untracked files
 # in a private index, never stage anything in the user's actual Git index.
 for c in "${components[@]}"; do
+    git -C "$sources/$c" diff --cached --quiet HEAD || { echo "$c: real index has staged edits" >&2; exit 1; }
     idx="$tmp/$c-actual"
     GIT_INDEX_FILE="$idx" git -C "$sources/$c" read-tree "${base[$c]}"
     GIT_INDEX_FILE="$idx" git -C "$sources/$c" add -A -- .
