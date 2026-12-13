@@ -62,6 +62,16 @@ CFLAGS += -ffile-prefix-map=$(CCACHE_BASEDIR)=.
 
 # Kaiser: only 64-bit PE graphics translation libraries.
 ASTREA_GRAPHICS_PROFILE ?= baseline
+# Tune the host-side Wine x86_64 code independently of PE/graphics.
+ASTREA_WINE_CPU_PROFILE ?= baseline
+ifeq ($(ASTREA_WINE_CPU_PROFILE),baseline)
+ASTREA_WINE_CPU_CFLAGS :=
+else ifeq ($(ASTREA_WINE_CPU_PROFILE),skylake-tune)
+ASTREA_WINE_CPU_CFLAGS := -mtune=skylake
+else
+$(error Unknown ASTREA_WINE_CPU_PROFILE=$(ASTREA_WINE_CPU_PROFILE))
+endif
+
 ifeq ($(ASTREA_GRAPHICS_PROFILE),baseline)
 ASTREA_GRAPHICS_CFLAGS :=
 else ifeq ($(ASTREA_GRAPHICS_PROFILE),skylake-o2)
@@ -85,6 +95,13 @@ ifeq ($(CONTAINER),1) # inside the container
 .PHONY: astrea-graphics-profile-force
 $(OBJ)/.astrea-graphics-profile: astrea-graphics-profile-force
 	@printf '%s\n' '$(ASTREA_GRAPHICS_PROFILE)' > "$@.tmp"
+	@cmp -s "$@.tmp" "$@" || mv -f "$@.tmp" "$@"
+	@rm -f "$@.tmp"
+
+# Only the x86_64 Wine configure stamp depends on this profile.
+.PHONY: astrea-wine-profile-force
+$(OBJ)/.astrea-wine-profile: astrea-wine-profile-force
+	@printf '%s\n' '$(ASTREA_WINE_CPU_PROFILE)' > "$@.tmp"
 	@cmp -s "$@.tmp" "$@" || mv -f "$@.tmp" "$@"
 	@rm -f "$@.tmp"
 
@@ -696,6 +713,10 @@ $(eval $(call rules-wine-tools,wine,aarch64,unix))
 $(eval $(call rules-autoconf,wine,i386,unix))
 $(eval $(call rules-autoconf,wine,x86_64,unix))
 $(eval $(call rules-autoconf,wine,aarch64,unix))
+
+ifneq ($(filter x86_64-unix,$(ARCHS)),)
+$(OBJ)/.wine-x86_64-configure: $(OBJ)/.astrea-wine-profile
+endif
 
 $(WINE_SRC)/configure: $(WINE_ORIGIN)/aclocal.m4
 
