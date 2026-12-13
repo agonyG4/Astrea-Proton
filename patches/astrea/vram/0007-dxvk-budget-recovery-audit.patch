@@ -1,0 +1,84 @@
+--- a/src/dxvk/dxvk_memory.cpp
++++ b/src/dxvk/dxvk_memory.cpp
+@@ -1379,6 +1379,11 @@
+   }
+ 
+ 
++  static constexpr bool astreaFitsBudget(VkDeviceSize allocated, VkDeviceSize size, VkDeviceSize budget) {
++    return size <= budget && allocated <= budget - size;
++  }
++
++
+   DxvkDeviceMemory DxvkMemoryAllocator::allocateDeviceMemory(
+           DxvkMemoryType&       type,
+           VkDeviceSize          size,
+@@ -1391,25 +1396,31 @@
+     if (type.bufferUsage && !next)
+       size = align(size, GlobalBufferAlignment);
+ 
+-    // Refresh a potentially stale budget before reclaiming otherwise reusable
+-    // blocks. Rate-limit queries during allocation bursts.
+-    if (!next && type.heap->enforceBudget
+-     && (type.heap->properties.flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)
+-     && m_device->features().extMemoryBudget) {
+-      const auto allocated = getMemoryStats(type.heap->index).memoryAllocated;
+-      if ((size > type.heap->memoryBudget || allocated > type.heap->memoryBudget - size)
+-       && std::chrono::steady_clock::now() - m_astreaBudgetRefresh >= std::chrono::milliseconds(50))
++    // Reclaim empty chunks first, as in the upstream fast path.
++    const auto now = high_resolution_clock::now();
++    freeEmptyChunksForType(type, size, now);
++
++    if (!next && type.heap->enforceBudget) {
++      auto allocated = getMemoryStats(type.heap->index).memoryAllocated;
++
++      if (!astreaFitsBudget(allocated, size, type.heap->memoryBudget)) {
++        // Query a stale budget only when we would otherwise reject an
++        // allocation. Keep driver calls out of the normal allocation path.
++        if (!(type.heap->properties.flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)
++         || !m_device->features().extMemoryBudget
++         || std::chrono::steady_clock::now() - m_astreaBudgetRefresh < std::chrono::milliseconds(50))
++          return DxvkDeviceMemory();
++
+         updateMemoryHeapBudgets();
+-    }
+-
+-    // Preemptively free some unused allocations to reduce memory waste.
+-    freeEmptyChunksForType(type, size, high_resolution_clock::now());
+-
+-    // If we're exceeding vram budget on a dedicated GPU, fall back to system memory.
+-    if (!next && type.heap->enforceBudget) {
+-      const auto allocated = getMemoryStats(type.heap->index).memoryAllocated;
+-      if (size > type.heap->memoryBudget || allocated > type.heap->memoryBudget - size)
+-        return DxvkDeviceMemory();
++
++        if (!astreaFitsBudget(allocated, size, type.heap->memoryBudget)) {
++          freeEmptyChunksForType(type, size, now);
++          allocated = getMemoryStats(type.heap->index).memoryAllocated;
++
++          if (!astreaFitsBudget(allocated, size, type.heap->memoryBudget))
++            return DxvkDeviceMemory();
++        }
++      }
+     }
+ 
+     VkMemoryAllocateInfo memoryInfo = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, next };
+@@ -1866,8 +1877,7 @@
+       // the pool, since it is unlikely to be useful for future allocations.
+       // Also free if the pending allocation would exceed the heap budget.
+       bool shouldFree = (chunk.memory.size < pool.nextChunkSize && allocationSize)
+-        || allocationSize + heapAllocated > heapBudget
+-        || allocationSize > heapBudget;
++        || !astreaFitsBudget(heapAllocated, allocationSize, heapBudget);
+ 
+       // If we still don't free the chunk under these conditions, count it
+       // towards unused memory in the current memory pool. Once we exceed
+@@ -2795,8 +2805,7 @@
+     // anything as we're likely able to service subsequent allocations.
+     DxvkMemoryStats heapStats = getMemoryStats(type.heap->index);
+ 
+-    if (heapStats.memoryAllocated <= heapStats.memoryBudget
+-     && pool.maxChunkSize <= heapStats.memoryBudget - heapStats.memoryAllocated)
++    if (astreaFitsBudget(heapStats.memoryAllocated, pool.maxChunkSize, heapStats.memoryBudget))
+       return;
+ 
+     // If there's an empty chunk of the maximum allowed size, there's
