@@ -1,0 +1,78 @@
+--- a/libs/vkd3d/command.c
++++ b/libs/vkd3d/command.c
+@@ -21399,6 +21399,13 @@
+ {
+     struct d3d12_rtas_batch_state *rtas_batch = &list->rtas_batch;
+ 
++    if (rtas_batch->build_info_count == SIZE_MAX ||
++            geometry_count > SIZE_MAX - rtas_batch->geometry_info_count)
++    {
++        d3d12_command_list_mark_as_invalid(list, "RTAS batch count overflow.");
++        return false;
++    }
++
+     if (!vkd3d_array_reserve((void **)&rtas_batch->build_infos, &rtas_batch->build_info_size,
+             rtas_batch->build_info_count + 1, sizeof(*rtas_batch->build_infos)))
+     {
+@@ -21449,6 +21456,15 @@
+         VkMicromapUsageKHR **usage_infos)
+ {
+     struct d3d12_rtas_batch_state *rtas_batch = &list->rtas_batch;
++
++    if (rtas_batch->build_info_count == SIZE_MAX ||
++            rtas_batch->geometry_info_count == SIZE_MAX ||
++            rtas_batch->omm_build_info_count == SIZE_MAX ||
++            usage_count > SIZE_MAX - rtas_batch->omm_usage_info_count)
++    {
++        d3d12_command_list_mark_as_invalid(list, "RTAS batch count overflow.");
++        return false;
++    }
+ 
+     if (!vkd3d_array_reserve((void **)&rtas_batch->build_infos, &rtas_batch->build_info_size,
+             rtas_batch->build_info_count + 1, sizeof(*rtas_batch->build_infos)))
+@@ -21695,7 +21711,7 @@
+                 geometry_micromap_data, usage_infos))
+     {
+         ERR("Failed to convert inputs.\n");
+-        return;
++        goto discard;
+     }
+ 
+     micromap = VK_NULL_HANDLE;
+@@ -21707,7 +21723,7 @@
+         if (build_info->dstAccelerationStructure == VK_NULL_HANDLE)
+         {
+             ERR("Failed to place destMicromap. Dropping call.\n");
+-            return;
++            goto discard;
+         }
+     }
+ 
+@@ -21785,6 +21801,14 @@
+     }
+ 
+     VKD3D_BREADCRUMB_COMMAND(BUILD_OMM);
++    return;
++
++discard:
++    --list->rtas_batch.build_info_count;
++    --list->rtas_batch.geometry_info_count;
++    --list->rtas_batch.omm_build_info_count;
++    list->rtas_batch.omm_usage_info_count -= usage_info_count;
++    d3d12_command_list_mark_as_invalid(list, "Failed to record opacity micromap build.");
+ }
+ 
+ static void d3d12_command_list_build_raytracing_blas_and_tlas(struct d3d12_command_list *list,
+@@ -21807,6 +21831,12 @@
+     bool discard = false;
+ 
+     geometry_count = vkd3d_acceleration_structure_get_geometry_count(&desc->Inputs);
++
++    if ((uint64_t)geometry_count * sizeof(*primitive_counts) > SIZE_MAX)
++    {
++        d3d12_command_list_mark_as_invalid(list, "RTAS primitive count array exceeds address space.");
++        return;
++    }
+ 
+     if (geometry_count <= ARRAY_SIZE(primitive_counts_scratch))
+         primitive_counts = primitive_counts_scratch;

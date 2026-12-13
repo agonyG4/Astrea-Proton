@@ -7,9 +7,13 @@
 #define CHECK(call) do { VkResult r = (call); if (r != VK_SUCCESS) { \
     fprintf(stderr, "%s: %d\n", #call, r); goto cleanup; } } while (0)
 
+#ifdef ASTREA_OCCUPANCY_BENCH
+#include "vulkan-occupancy-workload.h"
+#endif
+
 int main(void)
 {
-    VkApplicationInfo app = { .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO, .apiVersion = VK_API_VERSION_1_1 };
+    VkApplicationInfo app = { .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO, .apiVersion = VK_API_VERSION_1_2 };
     VkInstanceCreateInfo ci = { .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, .pApplicationInfo = &app };
     VkInstance instance = VK_NULL_HANDLE;
     VkDevice device = VK_NULL_HANDLE;
@@ -54,6 +58,10 @@ int main(void)
         if (!strcmp(extensions[i].extensionName, VK_NV_COMPUTE_OCCUPANCY_PRIORITY_EXTENSION_NAME)) has_occ = VK_TRUE;
         if (!strcmp(extensions[i].extensionName, VK_NV_SHADER_SM_BUILTINS_EXTENSION_NAME)) has_sm = VK_TRUE;
     }
+#ifdef ASTREA_OCCUPANCY_BENCH
+    VkPhysicalDeviceTimelineSemaphoreFeatures timeline = { .sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES };
+    occupancy.pNext=&timeline;
+#endif
     if (has_occ) features.pNext = &occupancy;
     if (has_sm) properties.pNext = &sm;
     vkGetPhysicalDeviceFeatures2(physical, &features);
@@ -76,9 +84,17 @@ int main(void)
             if (!(queues[i].queueFlags & VK_QUEUE_GRAPHICS_BIT)) break;
         }
     if (family == UINT32_MAX) goto cleanup;
-    float priority = 1.0f;
+    float priorities[2] = {1.0f,1.0f};
+    uint32_t queue_count=1;
+#ifdef ASTREA_OCCUPANCY_BENCH
+    if (!timeline.timelineSemaphore || queues[family].queueCount<2 || queues[family].timestampValidBits!=64) {
+        fprintf(stderr,"Two-queue timestamp experiment unsupported.\n");
+        goto cleanup;
+    }
+    queue_count=2;
+#endif
     VkDeviceQueueCreateInfo qci = { .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
-        .queueFamilyIndex = family, .queueCount = 1, .pQueuePriorities = &priority };
+        .queueFamilyIndex = family, .queueCount = queue_count, .pQueuePriorities = priorities };
     const char *name = VK_NV_COMPUTE_OCCUPANCY_PRIORITY_EXTENSION_NAME;
     VkDeviceCreateInfo dci = { .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
         .pNext = &occupancy, .queueCreateInfoCount = 1, .pQueueCreateInfos = &qci,
@@ -97,7 +113,7 @@ int main(void)
     VkCommandBufferBeginInfo bi = { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
     CHECK(vkBeginCommandBuffer(cmd, &bi));
     VkComputeOccupancyPriorityParametersNV params = { .sType = VK_STRUCTURE_TYPE_COMPUTE_OCCUPANCY_PRIORITY_PARAMETERS_NV,
-        .occupancyPriority = VK_COMPUTE_OCCUPANCY_PRIORITY_LOW_NV, .occupancyThrottling = 1.0f };
+        .occupancyPriority = VK_COMPUTE_OCCUPANCY_PRIORITY_LOW_NV, .occupancyThrottling = 0.0f };
     set_priority(cmd, &params);
     params.occupancyPriority = VK_COMPUTE_OCCUPANCY_PRIORITY_NORMAL_NV;
     set_priority(cmd, &params);
@@ -105,6 +121,9 @@ int main(void)
     set_priority(cmd, &params);
     CHECK(vkEndCommandBuffer(cmd));
     printf("PASS: logical device and command recording, queue_family=%u (no GPU dispatch or submission)\n", family);
+#ifdef ASTREA_OCCUPANCY_BENCH
+    run_compute_experiment(physical,device,family,set_priority);
+#endif
     status = 0;
 cleanup:
     if (pool) vkDestroyCommandPool(device, pool, NULL);

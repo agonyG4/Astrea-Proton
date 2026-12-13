@@ -1,0 +1,222 @@
+--- a/libs/vkd3d/command.c
++++ b/libs/vkd3d/command.c
+@@ -21330,32 +21330,64 @@
+     vkd3d_free(rtas_batch->postbuild_infos);
+ }
+ 
+-static bool d3d12_command_list_register_rtas_scratch_range(
++enum astrea_rtas_scratch_result
++{
++    ASTREA_RTAS_SCRATCH_OK,
++    ASTREA_RTAS_SCRATCH_RESTART,
++    ASTREA_RTAS_SCRATCH_ERROR,
++};
++
++static enum astrea_rtas_scratch_result d3d12_command_list_register_rtas_scratch_range(
+         struct d3d12_command_list *list, VkDeviceAddress scratch, VkDeviceSize size)
+ {
+     struct d3d12_rtas_batch_state *rtas_batch = &list->rtas_batch;
+-    VkDeviceAddress scratch_end = scratch + size;
+-    size_t i;
+-
+-    for (i = 0; i < rtas_batch->scratch_usage_count; i++)
+-    {
+-        if (max(rtas_batch->scratch_usage[i].va_start, scratch) < min(rtas_batch->scratch_usage[i].va_end, scratch_end))
+-        {
+-            /* The last element is already allocated and we cannot submit that quite yet. */
+-            list->rtas_batch.build_info_count--;
+-
+-            WARN("Application bug detected. Attempting to use scratch which is currently in flight on GPU. Flushing batch.\n");
+-            d3d12_command_list_flush_rtas_batch(list);
+-            return true;
+-        }
+-    }
+-
+-    vkd3d_array_reserve((void **)&rtas_batch->scratch_usage, &rtas_batch->scratch_usage_size,
+-        rtas_batch->scratch_usage_count + 1, sizeof(*rtas_batch->scratch_usage));
+-    rtas_batch->scratch_usage[rtas_batch->scratch_usage_count].va_start = scratch;
+-    rtas_batch->scratch_usage[rtas_batch->scratch_usage_count].va_end = scratch_end;
+-    rtas_batch->scratch_usage_count++;
+-    return false;
++    size_t lo = 0, hi = rtas_batch->scratch_usage_count;
++    VkDeviceAddress scratch_end;
++
++    if (!size)
++        return ASTREA_RTAS_SCRATCH_OK;
++
++    if (size > UINT64_MAX - scratch)
++        return ASTREA_RTAS_SCRATCH_ERROR;
++
++    scratch_end = scratch + size;
++
++    /* Sorted, disjoint intervals. Fast append for increasing addresses. */
++    if (hi && rtas_batch->scratch_usage[hi - 1].va_end <= scratch)
++        lo = hi;
++
++    while (lo < hi)
++    {
++        size_t mid = lo + (hi - lo) / 2;
++        if (rtas_batch->scratch_usage[mid].va_start < scratch)
++            lo = mid + 1;
++        else
++            hi = mid;
++    }
++
++    if ((lo && rtas_batch->scratch_usage[lo - 1].va_end > scratch) ||
++            (lo < rtas_batch->scratch_usage_count &&
++             rtas_batch->scratch_usage[lo].va_start < scratch_end))
++    {
++        rtas_batch->geometry_info_count -=
++                rtas_batch->build_infos[--rtas_batch->build_info_count].geometryCount;
++        WARN("Overlapping RTAS scratch range. Flushing batch.\n");
++        d3d12_command_list_flush_rtas_batch(list);
++        return ASTREA_RTAS_SCRATCH_RESTART;
++    }
++
++    if (!vkd3d_array_reserve((void **)&rtas_batch->scratch_usage, &rtas_batch->scratch_usage_size,
++            rtas_batch->scratch_usage_count + 1, sizeof(*rtas_batch->scratch_usage)))
++        return ASTREA_RTAS_SCRATCH_ERROR;
++
++    if (lo < rtas_batch->scratch_usage_count)
++        memmove(&rtas_batch->scratch_usage[lo + 1], &rtas_batch->scratch_usage[lo],
++                (rtas_batch->scratch_usage_count - lo) * sizeof(*rtas_batch->scratch_usage));
++
++    rtas_batch->scratch_usage[lo].va_start = scratch;
++    rtas_batch->scratch_usage[lo].va_end = scratch_end;
++    ++rtas_batch->scratch_usage_count;
++    return ASTREA_RTAS_SCRATCH_OK;
+ }
+ 
+ static bool d3d12_command_list_allocate_rtas_build_info(struct d3d12_command_list *list,
+@@ -21479,7 +21511,7 @@
+     rtas_batch->postbuild_infos_count = 0;
+ }
+ 
+-static void d3d12_command_list_fixup_rtas_batch(struct d3d12_command_list *list)
++static bool d3d12_command_list_fixup_rtas_batch(struct d3d12_command_list *list)
+ {
+     struct d3d12_rtas_batch_state *rtas_batch = &list->rtas_batch;
+     unsigned int i, geometry_index, usage_index;
+@@ -21489,7 +21521,8 @@
+             rtas_batch->build_info_count, sizeof(*rtas_batch->range_ptrs)))
+     {
+         ERR("Failed to allocate range pointer array.\n");
+-        return;
++        d3d12_command_list_mark_as_invalid(list, "Failed to allocate RTAS range pointers.");
++        return false;
+     }
+ 
+     /* Assign geometry and range pointers */
+@@ -21570,6 +21603,8 @@
+             usage_index += usage_count;
+         }
+     }
++
++    return true;
+ }
+ 
+ static void d3d12_command_list_flush_rtas_batch(struct d3d12_command_list *list)
+@@ -21584,7 +21619,11 @@
+         TRACE("list %p, build_info_count %zu.\n", list,
+                 rtas_batch->build_info_count);
+ 
+-        d3d12_command_list_fixup_rtas_batch(list);
++        if (!d3d12_command_list_fixup_rtas_batch(list))
++        {
++            d3d12_command_list_clear_rtas_batch(list);
++            return;
++        }
+         d3d12_command_list_end_current_render_pass(list, true);
+         d3d12_command_list_end_transfer_batch(list, false);
+ 
+@@ -21726,9 +21765,13 @@
+     if (num_postbuild_info_descs)
+     {
+         uint32_t i;
+-        vkd3d_array_reserve((void**)&list->rtas_batch.postbuild_infos, &list->rtas_batch.postbuild_infos_size,
+-                            list->rtas_batch.postbuild_infos_count + num_postbuild_info_descs,
+-                            sizeof(*list->rtas_batch.postbuild_infos));
++        if (num_postbuild_info_descs > SIZE_MAX - list->rtas_batch.postbuild_infos_count ||
++                !vkd3d_array_reserve((void **)&list->rtas_batch.postbuild_infos, &list->rtas_batch.postbuild_infos_size,
++                        list->rtas_batch.postbuild_infos_count + num_postbuild_info_descs, sizeof(*list->rtas_batch.postbuild_infos)))
++        {
++            d3d12_command_list_mark_as_invalid(list, "Failed to allocate RTAS postbuild information.");
++            return;
++        }
+ 
+         for (i = 0; i < num_postbuild_info_descs; i++)
+         {
+@@ -21758,6 +21801,7 @@
+     VkBuildAccelerationStructureModeKHR old_mode;
+     uint32_t primitive_counts_scratch[64];
+     enum vkd3d_rtas_kind rtas_kind;
++    enum astrea_rtas_scratch_result scratch_result;
+     uint32_t *primitive_counts;
+     uint32_t geometry_count;
+     bool discard = false;
+@@ -21846,15 +21890,25 @@
+     build_info->flags = old_flags;
+     build_info->mode = old_mode;
+ 
+-    if (d3d12_command_list_register_rtas_scratch_range(
++    scratch_result = d3d12_command_list_register_rtas_scratch_range(
+             list, desc->ScratchAccelerationStructureData,
+             (desc->Inputs.Flags & D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PERFORM_UPDATE)
+-                ? size_info.updateScratchSize : size_info.buildScratchSize))
+-    {
+-        /* The batch is restarted, need to rebuild. */
+-        d3d12_command_list_flush_rtas_barrier(list);
+-        d3d12_command_list_build_raytracing_blas_and_tlas(list, desc, num_postbuild_info_descs, postbuild_info_descs);
++                ? size_info.updateScratchSize : size_info.buildScratchSize);
++
++    if (scratch_result == ASTREA_RTAS_SCRATCH_ERROR)
++    {
++        d3d12_command_list_mark_as_invalid(list, "Failed to register RTAS scratch range.");
++        goto end;
++    }
++
++    if (scratch_result == ASTREA_RTAS_SCRATCH_RESTART)
++    {
+         discard = false;
++        if (list->is_valid)
++        {
++            d3d12_command_list_flush_rtas_barrier(list);
++            d3d12_command_list_build_raytracing_blas_and_tlas(list, desc, num_postbuild_info_descs, postbuild_info_descs);
++        }
+         goto end;
+     }
+ 
+@@ -21922,8 +21976,14 @@
+     if (num_postbuild_info_descs)
+     {
+         uint32_t i;
+-        vkd3d_array_reserve((void**)&list->rtas_batch.postbuild_infos, &list->rtas_batch.postbuild_infos_size,
+-                            list->rtas_batch.postbuild_infos_count + num_postbuild_info_descs, sizeof(*list->rtas_batch.postbuild_infos));
++        if (num_postbuild_info_descs > SIZE_MAX - list->rtas_batch.postbuild_infos_count ||
++                !vkd3d_array_reserve((void **)&list->rtas_batch.postbuild_infos, &list->rtas_batch.postbuild_infos_size,
++                        list->rtas_batch.postbuild_infos_count + num_postbuild_info_descs, sizeof(*list->rtas_batch.postbuild_infos)))
++        {
++            d3d12_command_list_mark_as_invalid(list, "Failed to allocate RTAS postbuild information.");
++            discard = false;
++            goto end;
++        }
+ 
+         /* Postbuild happens in UAV state, so we don't have to consider sync in general.
+          * The only guarantee we get from spec when using this immediate mode of query
+@@ -22041,9 +22101,13 @@
+ 
+     d3d12_command_list_end_current_render_pass(list, true);
+ 
+-    vkd3d_array_reserve((void**)&list->rtas_batch.postbuild_infos, &list->rtas_batch.postbuild_infos_size,
+-                        list->rtas_batch.postbuild_infos_count + num_acceleration_structures,
+-                        sizeof(*list->rtas_batch.postbuild_infos));
++    if (num_acceleration_structures > SIZE_MAX - list->rtas_batch.postbuild_infos_count ||
++            !vkd3d_array_reserve((void **)&list->rtas_batch.postbuild_infos, &list->rtas_batch.postbuild_infos_size,
++                    list->rtas_batch.postbuild_infos_count + num_acceleration_structures, sizeof(*list->rtas_batch.postbuild_infos)))
++    {
++        d3d12_command_list_mark_as_invalid(list, "Failed to allocate RTAS postbuild information.");
++        return;
++    }
+ 
+     for (i = 0; i < num_acceleration_structures; i++)
+     {

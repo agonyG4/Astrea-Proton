@@ -1,0 +1,14 @@
+#version 450
+layout(local_size_x=64) in;
+layout(set=0,binding=0,std430) buffer Output { uint data[]; } dst;
+void main() {
+    uint id=gl_GlobalInvocationID.x;
+    uint x=id+1u;
+    for(uint i=0u;i<1024u;++i) {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        x += i;
+    }
+    dst.data[id]=x;
+}
