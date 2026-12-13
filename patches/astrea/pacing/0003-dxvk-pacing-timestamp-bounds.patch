@@ -1,0 +1,69 @@
+--- a/src/dxvk/dxvk_presenter.cpp
++++ b/src/dxvk/dxvk_presenter.cpp
+@@ -1,4 +1,6 @@
+ #include <algorithm>
++#include <cmath>
++#include <limits>
+ 
+ #include "dxvk_device.h"
+ #include "dxvk_presenter.h"
+@@ -577,7 +579,17 @@
+   }
+ 
+ 
++  static bool astreaValidFrameRate(double rate) {
++    // Keep signed automatic-limiter semantics and zero (disabled).
++    double magnitude = std::abs(rate);
++    return rate == 0.0 || (std::isfinite(rate) && magnitude >= 0.01 && magnitude <= 10000.0);
++  }
++
++
+   void Presenter::setFrameRateLimit(double frameRate, uint32_t maxLatency) {
++    if (!astreaValidFrameRate(frameRate))
++      return;
++
+     std::lock_guard lock(m_timingMutex);
+ 
+     if (m_frameRateLimit != frameRate) {
+@@ -649,7 +661,10 @@
+     std::lock_guard lock(m_surfaceMutex);
+ 
+     PresenterLatencyInfo result = {};
+-    result.frameLatencyUs = report.gpuRenderEndTimeUs - (report.inputSampleTimeUs ? report.inputSampleTimeUs : report.simStartTimeUs);
++    uint64_t start = report.inputSampleTimeUs ? report.inputSampleTimeUs : report.simStartTimeUs;
++
++    if (start && report.gpuRenderEndTimeUs >= start)
++      result.frameLatencyUs = report.gpuRenderEndTimeUs - start;
+     result.sleepCount = m_latencySleepCounter;
+     result.sleepDurationUs = m_latencySleepDurationUs;
+     return result;
+@@ -1754,11 +1769,27 @@
+ 
+   PresenterTimingFeedback Presenter::computeFrameTargetTime(
+           uint64_t                  frameId) const {
+-    if (!m_timingMode.frameIntervalNs || !m_timingMode.reference.frameId)
++    if (!m_timingMode.frameIntervalNs || !m_timingMode.reference.frameId
++     || frameId < m_timingMode.reference.frameId)
+       return PresenterTimingFeedback();
+ 
+-    uint64_t deltaNs = (frameId - m_timingMode.reference.frameId) * m_timingMode.frameIntervalNs;
++    uint64_t frameDelta = frameId - m_timingMode.reference.frameId;
++
++    if (frameDelta > uint64_t(std::numeric_limits<int64_t>::max()) / m_timingMode.frameIntervalNs)
++      return PresenterTimingFeedback();
++
++    uint64_t deltaNs = frameDelta * m_timingMode.frameIntervalNs;
++    auto frequency = dxvk::high_resolution_clock::get_frequency();
++
++    // Bound the signed clock conversion before calling get_ticks.
++    if (frequency <= 0 || frequency > 1000000000
++     || deltaNs > std::numeric_limits<uint64_t>::max() - m_timingMode.reference.presentTimeLocal)
++      return PresenterTimingFeedback();
++
+     uint64_t deltaTicks = dxvk::high_resolution_clock::get_ticks(std::chrono::nanoseconds(deltaNs));
++
++    if (deltaTicks > std::numeric_limits<uint64_t>::max() - m_timingMode.reference.presentTimeHost)
++      return PresenterTimingFeedback();
+ 
+     PresenterTimingFeedback result;
+     result.frameId = frameId;

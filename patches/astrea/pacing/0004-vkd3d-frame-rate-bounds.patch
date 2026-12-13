@@ -1,0 +1,33 @@
+--- a/libs/vkd3d/swapchain.c
++++ b/libs/vkd3d/swapchain.c
+@@ -1269,6 +1270,12 @@
+     spinlock_release(&chain->frame_statistics.lock);
+ }
+ 
++static bool astrea_valid_frame_rate(double rate)
++{
++    double magnitude = fabs(rate);
++    return rate == 0.0 || (isfinite(rate) && magnitude >= 0.01 && magnitude <= 10000.0);
++}
++
+ static void STDMETHODCALLTYPE dxgi_vk_swap_chain_SetTargetFrameRate(IDXGIVkSwapChain2 *iface, double frame_rate)
+ {
+     struct dxgi_vk_swap_chain *chain = impl_from_IDXGIVkSwapChain(iface);
+@@ -1276,7 +1283,7 @@
+     TRACE("iface %p, frame_rate %lf.\n", iface, frame_rate);
+ 
+     /* Env var takes priority over the display mode and config option */
+-    if (chain->frame_rate_limit.has_user_override)
++    if (chain->frame_rate_limit.has_user_override || !astrea_valid_frame_rate(frame_rate))
+         return;
+ 
+     pthread_mutex_lock(&chain->frame_rate_limit.lock);
+@@ -3824,7 +3831,7 @@
+     {
+         target_frame_rate = strtod(env, NULL);
+ 
+-        if (target_frame_rate > 0.0)
++        if (target_frame_rate > 0.0 && astrea_valid_frame_rate(target_frame_rate))
+         {
+             INFO("Set frame rate limit to %.1lf FPS via environment.\n", target_frame_rate);
+ 
