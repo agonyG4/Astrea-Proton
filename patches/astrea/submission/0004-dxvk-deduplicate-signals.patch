@@ -1,0 +1,11 @@
+--- a/src/dxvk/dxvk_signal.cpp
++++ b/src/dxvk/dxvk_signal.cpp
+@@ -16,7 +16,7 @@
+     for (auto& s : m_signals) {
+       if (s.first == signal) {
+         s.second = std::max(s.second, value);
+-        break;
++        return;
+       }
+     }
+ 

@@ -1,0 +1,85 @@
+--- a/libs/vkd3d/command.c
++++ b/libs/vkd3d/command.c
+@@ -26466,11 +26466,37 @@
+ void d3d12_command_queue_add_submission_locked(struct d3d12_command_queue *queue,
+                                                const struct d3d12_command_queue_submission *sub)
+ {
++    const bool wake = !queue->submissions_count;
++    size_t capacity = queue->submissions_size;
++
++    if (queue->submissions_count == capacity)
++    {
++        /* Power-of-two capacity makes the normal enqueue/dequeue O(1).
++         * Grow only when full, and move the wrapped prefix into the new half. */
++        if (capacity > SIZE_MAX / sizeof(*queue->submissions) / 2 ||
++                !vkd3d_array_reserve((void **)&queue->submissions, &queue->submissions_size,
++                        capacity ? capacity * 2 : 4, sizeof(*queue->submissions)))
++        {
++            /* The void submission API cannot drop an entry or report OOM.
++             * Fail explicitly instead of the original out-of-bounds write. */
++            ERR("Failed to grow command submission queue.\n");
++            abort();
++        }
++
++        if (queue->submissions_head)
++            memcpy(queue->submissions + capacity, queue->submissions,
++                    queue->submissions_head * sizeof(*queue->submissions));
++        capacity = queue->submissions_size;
++    }
++
+     vkd3d_atomic_uint32_increment(&queue->inflight_submissions, vkd3d_memory_order_relaxed);
+-    vkd3d_array_reserve((void**)&queue->submissions, &queue->submissions_size,
+-                        queue->submissions_count + 1, sizeof(*queue->submissions));
+-    queue->submissions[queue->submissions_count++] = *sub;
+-    pthread_cond_signal(&queue->queue_cond);
++    queue->submissions[(queue->submissions_head + queue->submissions_count) & (capacity - 1)] = *sub;
++    ++queue->submissions_count;
++
++    /* Drain waiters share this condition. A single signal could wake the
++     * wrong waiter and leave the only consumer asleep. */
++    if (wake)
++        pthread_cond_broadcast(&queue->queue_cond);
+ }
+ 
+ static void d3d12_command_queue_add_submission(struct d3d12_command_queue *queue,
+@@ -26605,9 +26631,10 @@
+         if (astrea_enabled && queue->submissions_count > astrea_peak)
+             astrea_peak = queue->submissions_count;
+ 
+-        queue->submissions_count--;
+-        submission = queue->submissions[0];
+-        memmove(queue->submissions, queue->submissions + 1, queue->submissions_count * sizeof(submission));
++        submission = queue->submissions[queue->submissions_head];
++        queue->submissions_head = (queue->submissions_head + 1) & (queue->submissions_size - 1);
++        if (!--queue->submissions_count)
++            queue->submissions_head = 0;
+         pthread_mutex_unlock(&queue->queue_lock);
+ 
+         if (astrea_enabled)
+@@ -26722,7 +26749,7 @@
+ 
+             pthread_mutex_lock(&queue->queue_lock);
+             queue->queue_drain_count++;
+-            pthread_cond_signal(&queue->queue_cond);
++            pthread_cond_broadcast(&queue->queue_cond);
+             pthread_mutex_unlock(&queue->queue_lock);
+             break;
+ 
+@@ -26814,6 +26841,7 @@
+     queue->submissions = NULL;
+     queue->submissions_count = 0;
+     queue->submissions_size = 0;
++    queue->submissions_head = 0;
+     queue->drain_count = 0;
+     queue->queue_drain_count = 0;
+ 
+--- a/libs/vkd3d/vkd3d_private.h
++++ b/libs/vkd3d/vkd3d_private.h
+@@ -3940,6 +3940,7 @@
+     struct d3d12_command_queue_submission *submissions;
+     size_t submissions_count;
+     size_t submissions_size;
++    size_t submissions_head;
+     uint64_t drain_count;
+     uint64_t queue_drain_count;
+ 
