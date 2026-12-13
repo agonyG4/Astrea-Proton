@@ -1,0 +1,71 @@
+diff --git a/src/dxvk/dxvk_presenter.cpp b/src/dxvk/dxvk_presenter.cpp
+index e72b547..d99f913 100644
+--- a/src/dxvk/dxvk_presenter.cpp
++++ b/src/dxvk/dxvk_presenter.cpp
+@@ -283,7 +283,7 @@ namespace dxvk {
+     info.pImageIndices      = &m_imageIndex;
+ 
+     if (frameId && m_hasPresentId) {
+-      if (m_device->features().khrPresentId2.presentId2)
++      if (m_hasPresentId2)
+         presentId2.pNext = const_cast<void*>(std::exchange(info.pNext, &presentId2));
+       else
+         presentId.pNext = const_cast<void*>(std::exchange(info.pNext, &presentId));
+@@ -907,7 +907,7 @@ namespace dxvk {
+     if (presentId2Caps.presentId2Supported)
+       swapInfo.flags |= VK_SWAPCHAIN_CREATE_PRESENT_ID_2_BIT_KHR;
+ 
+-    if (presentWait2Caps.presentWait2Supported)
++    if (presentId2Caps.presentId2Supported && presentWait2Caps.presentWait2Supported)
+       swapInfo.flags |= VK_SWAPCHAIN_CREATE_PRESENT_WAIT_2_BIT_KHR;
+ 
+     if (m_timingMode.presentStage)
+@@ -1024,8 +1024,15 @@ namespace dxvk {
+     m_dynamicModes = std::move(dynamicModes);
+ 
+     // Set up feature support for present wait / id, and launch sync thread as necessary
+-    m_hasPresentId = presentId2Caps.presentId2Supported || m_device->features().khrPresentId.presentId;
+-    m_hasPresentWait = presentWait2Caps.presentWait2Supported || m_device->features().khrPresentWait.presentWait;
++    // The device feature is not sufficient: the selected surface and
++    // the actual swapchain creation flags govern the v2 request contract.
++    m_hasPresentId2 = (swapInfo.flags & VK_SWAPCHAIN_CREATE_PRESENT_ID_2_BIT_KHR) != 0;
++    m_hasPresentWait2 = m_hasPresentId2
++      && (swapInfo.flags & VK_SWAPCHAIN_CREATE_PRESENT_WAIT_2_BIT_KHR) != 0;
++    m_hasPresentId = m_hasPresentId2 || m_device->features().khrPresentId.presentId;
++    m_hasPresentWait = m_hasPresentWait2
++      || (!m_hasPresentId2 && m_device->features().khrPresentId.presentId
++        && m_device->features().khrPresentWait.presentWait);
+ 
+     // Only support incremental present if the surface isn't transformed. Spec says
+     // that present rects are defined with respect to the current surface transform,
+@@ -2076,6 +2083,8 @@ namespace dxvk {
+ 
+     m_hasPresentId = false;
+     m_hasPresentWait = false;
++    m_hasPresentId2 = false;
++    m_hasPresentWait2 = false;
+     m_hasIncrementalPresent = false;
+ 
+     m_timingDomains = std::nullopt;
+@@ -2181,7 +2190,7 @@ namespace dxvk {
+       if (!waited && isFifoMode && frame.result >= 0 && m_hasPresentWait) {
+         VkResult vr;
+ 
+-        if (m_device->features().khrPresentWait2.presentWait2) {
++        if (m_hasPresentWait2) {
+           VkPresentWait2InfoKHR waitInfo = { VK_STRUCTURE_TYPE_PRESENT_WAIT_2_INFO_KHR };
+           waitInfo.presentId = frame.frameId;
+           waitInfo.timeout = std::numeric_limits<uint64_t>::max();
+diff --git a/src/dxvk/dxvk_presenter.h b/src/dxvk/dxvk_presenter.h
+index 008e4c3..2fcf95e 100644
+--- a/src/dxvk/dxvk_presenter.h
++++ b/src/dxvk/dxvk_presenter.h
+@@ -384,6 +384,8 @@ namespace dxvk {
+ 
+     bool                        m_hasPresentId = false;
+     bool                        m_hasPresentWait = false;
++    bool                        m_hasPresentId2 = false;
++    bool                        m_hasPresentWait2 = false;
+     bool                        m_hasSwapchainMaintenance1 = false;
+     bool                        m_hasIncrementalPresent = false;
+ 

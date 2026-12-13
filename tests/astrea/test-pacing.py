@@ -41,6 +41,10 @@ using std::isfinite;
 #include <chrono>
 #include <mutex>
 #include <cstring>
+#include <string>
+struct Logger { static void warn(const std::string&) {} };
+namespace str { template<class T> std::string format(const char*, T) { return {}; } }
+#define WARN(...) ((void)0)
 #include <pthread.h>
 struct Driver {
     VkResult sleep_result=VK_SUCCESS,wait_result=VK_SUCCESS;
@@ -78,10 +82,10 @@ struct MockDevice{
 };
 struct Presenter{
     std::mutex m_surfaceMutex;
-    bool m_latencySleepSupported=true;
+    bool m_latencySleepSupported=true,m_latencySleepWarned=false;
     VkSemaphore m_latencySemaphore=reinterpret_cast<VkSemaphore>(1);
     VkSwapchainKHR m_swapchain=VK_NULL_HANDLE;
-    uint64_t m_latencySleepValue=0,m_latencySleepCounter=0,m_latencySleepDurationUs=0;
+    uint64_t m_latencySleepSignalValue=0,m_latencySleepCounter=0,m_latencySleepDurationUs=0;
     Driver* m_vkd;
     MockDevice* m_device;
     VkLatencyTimingsFrameReportNV report{};
@@ -103,6 +107,7 @@ struct dxgi_vk_swap_chain{
     struct Present{
         VkSemaphore low_latency_sem=reinterpret_cast<VkSemaphore>(1);
         uint64_t low_latency_sem_value=0;
+        bool low_latency_sleep_warned=false;
         VkSwapchainKHR vk_swapchain=reinterpret_cast<VkSwapchainKHR>(1);
         pthread_mutex_t low_latency_swapchain_lock=PTHREAD_MUTEX_INITIALIZER;
     }present;
@@ -117,10 +122,10 @@ int main(){
     Presenter p{};p.m_vkd=&dr;p.m_device=&dev;
     p.m_latencySleepSupported=false;p.latencySleep();assert(!dr.calls);
     p.m_latencySleepSupported=true;
-    dr.sleep_result=VK_ERROR_UNKNOWN;p.latencySleep();assert(dr.calls==1&&!dr.waits&&!p.m_latencySleepValue);
+    dr.sleep_result=VK_ERROR_UNKNOWN;p.latencySleep();assert(dr.calls==1&&!dr.waits&&!p.m_latencySleepSignalValue);
     dr.sleep_result=VK_SUCCESS;dr.wait_result=VK_ERROR_DEVICE_LOST;
-    p.latencySleep();assert(p.m_latencySleepValue==1&&!p.m_latencySleepCounter&&dr.waits==1);
-    dr.wait_result=VK_SUCCESS;p.latencySleep();assert(p.m_latencySleepValue==2&&p.m_latencySleepCounter==1);
+    p.latencySleep();assert(p.m_latencySleepSignalValue==1&&!p.m_latencySleepCounter&&dr.waits==1);
+    dr.wait_result=VK_SUCCESS;p.latencySleep();assert(p.m_latencySleepSignalValue==2&&p.m_latencySleepCounter==1);
     Driver vdr;
     Dev vd{{&vdr},VK_NULL_HANDLE,{}};
     Queue q{&vd};
@@ -148,7 +153,7 @@ int main(){
     p.m_timingMode.reference.presentTimeLocal=100;
     p.m_timingMode.reference.presentTimeHost=UINT64_MAX-1;
     assert(!p.computeFrameTargetTime(11).frameId);
-    p.report.inputSampleTimeUs=20;p.report.gpuRenderEndTimeUs=10;
+    p.report.presentID=1;p.report.inputSampleTimeUs=20;p.report.gpuRenderEndTimeUs=10;
     assert(!p.queryLatencyStats().frameLatencyUs);
     p.report.gpuRenderEndTimeUs=45;
     assert(p.queryLatencyStats().frameLatencyUs==25);

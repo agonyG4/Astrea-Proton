@@ -25,18 +25,6 @@
      std::lock_guard lock(m_timingMutex);
  
      if (m_frameRateLimit != frameRate) {
-@@ -649,7 +661,10 @@
-     std::lock_guard lock(m_surfaceMutex);
- 
-     PresenterLatencyInfo result = {};
--    result.frameLatencyUs = report.gpuRenderEndTimeUs - (report.inputSampleTimeUs ? report.inputSampleTimeUs : report.simStartTimeUs);
-+    uint64_t start = report.inputSampleTimeUs ? report.inputSampleTimeUs : report.simStartTimeUs;
-+
-+    if (start && report.gpuRenderEndTimeUs >= start)
-+      result.frameLatencyUs = report.gpuRenderEndTimeUs - start;
-     result.sleepCount = m_latencySleepCounter;
-     result.sleepDurationUs = m_latencySleepDurationUs;
-     return result;
 @@ -1754,11 +1769,27 @@
  
    PresenterTimingFeedback Presenter::computeFrameTargetTime(

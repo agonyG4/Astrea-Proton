@@ -1,0 +1,55 @@
+diff --git a/src/dxvk/dxvk_presenter.cpp b/src/dxvk/dxvk_presenter.cpp
+index 7c0a1a5..6b02dab 100644
+--- a/src/dxvk/dxvk_presenter.cpp
++++ b/src/dxvk/dxvk_presenter.cpp
+@@ -177,7 +177,9 @@ namespace dxvk {
+             uint32_t(m_timingMode.frameIntervalNs / 1000u));
+         }
+ 
+-        m_vkd->vkSetLatencySleepModeNV(m_vkd->device(), m_swapchain, &sleepMode);
++        VkResult vr = m_vkd->vkSetLatencySleepModeNV(m_vkd->device(), m_swapchain, &sleepMode);
++        if (vr != VK_SUCCESS)
++          Logger::warn(str::format("Presenter: requested Reflex sleep mode rejected: ", vr));
+       }
+     }
+ 
+@@ -517,7 +519,9 @@ namespace dxvk {
+ 
+     VkResult vr = m_vkd->vkLatencySleepNV(m_vkd->device(), m_swapchain, &info);
+     if (vr != VK_SUCCESS) {
+-      Logger::warn(str::format("Presenter: vkLatencySleepNV failed: ", vr));
++      if (!m_latencySleepWarned)
++        Logger::warn(str::format("Presenter: vkLatencySleepNV failed: ", vr));
++      m_latencySleepWarned = true;
+       return;
+     }
+ 
+@@ -538,10 +542,14 @@ namespace dxvk {
+     lock.lock();
+ 
+     if (vr == VK_SUCCESS) {
++      m_latencySleepWarned = false;
+       m_latencySleepCounter += 1u;
+       m_latencySleepDurationUs += std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count();
+-    } else
+-      Logger::warn(str::format("Presenter: latency semaphore wait failed: ", vr));
++    } else {
++      if (!m_latencySleepWarned)
++        Logger::warn(str::format("Presenter: latency semaphore wait failed: ", vr));
++      m_latencySleepWarned = true;
++    }
+   }
+ 
+ 
+diff --git a/src/dxvk/dxvk_presenter.h b/src/dxvk/dxvk_presenter.h
+index ca61c13..64d9653 100644
+--- a/src/dxvk/dxvk_presenter.h
++++ b/src/dxvk/dxvk_presenter.h
+@@ -406,6 +406,7 @@ namespace dxvk {
+     uint64_t                    m_latencySleepSignalValue = 0u;
+     uint64_t                    m_latencySleepCounter = 0u;
+     uint64_t                    m_latencySleepDurationUs = 0u;
++    bool                        m_latencySleepWarned = false;
+ 
+     std::atomic<bool>           m_latencySleepModeDirty = { false };
+     bool                        m_latencySleepSupported = false;

@@ -1,0 +1,82 @@
+diff --git a/src/d3d11/d3d11_device.cpp b/src/d3d11/d3d11_device.cpp
+index d29fc0e..9014e4a 100644
+--- a/src/d3d11/d3d11_device.cpp
++++ b/src/d3d11/d3d11_device.cpp
+@@ -3628,8 +3628,11 @@ namespace dxvk {
+       dst.gpuRenderStartTime = src.gpuRenderStartTimeUs;
+       dst.gpuRenderEndTime = src.gpuRenderEndTimeUs;
+       // No great way to estimate GPU idle for any given frame
+-      dst.gpuActiveRenderTimeUs = src.gpuRenderEndTimeUs - src.gpuRenderStartTimeUs;
+-      dst.gpuFrameTimeUs = src.gpuRenderEndTimeUs - src.gpuRenderStartTimeUs;
++      const uint64_t gpuTime = src.gpuRenderStartTimeUs
++        && src.gpuRenderEndTimeUs >= src.gpuRenderStartTimeUs
++        ? src.gpuRenderEndTimeUs - src.gpuRenderStartTimeUs : 0u;
++      dst.gpuActiveRenderTimeUs = gpuTime;
++      dst.gpuFrameTimeUs = gpuTime;
+     }
+ 
+     return S_OK;
+diff --git a/src/dxvk/dxvk_presenter.cpp b/src/dxvk/dxvk_presenter.cpp
+index 05a8018..7c0a1a5 100644
+--- a/src/dxvk/dxvk_presenter.cpp
++++ b/src/dxvk/dxvk_presenter.cpp
+@@ -513,7 +513,7 @@ namespace dxvk {
+ 
+     VkLatencySleepInfoNV info = { VK_STRUCTURE_TYPE_LATENCY_SLEEP_INFO_NV };
+     info.signalSemaphore = m_latencySemaphore;
+-    info.value = m_latencySleepCounter + 1u;
++    info.value = m_latencySleepSignalValue + 1u;
+ 
+     VkResult vr = m_vkd->vkLatencySleepNV(m_vkd->device(), m_swapchain, &info);
+     if (vr != VK_SUCCESS) {
+@@ -523,7 +523,7 @@ namespace dxvk {
+ 
+     // Reserve the accepted value before releasing the surface lock.
+     // Never wait for a signal that the driver rejected.
+-    m_latencySleepCounter = info.value;
++    m_latencySleepSignalValue = info.value;
+     lock.unlock();
+ 
+     VkSemaphoreWaitInfo waitInfo = { VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO };
+@@ -537,9 +537,10 @@ namespace dxvk {
+ 
+     lock.lock();
+ 
+-    if (vr == VK_SUCCESS)
++    if (vr == VK_SUCCESS) {
++      m_latencySleepCounter += 1u;
+       m_latencySleepDurationUs += std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count();
+-    else
++    } else
+       Logger::warn(str::format("Presenter: latency semaphore wait failed: ", vr));
+   }
+ 
+@@ -644,12 +645,14 @@ namespace dxvk {
+       return PresenterLatencyInfo();
+ 
+     VkLatencyTimingsFrameReportNV report = { VK_STRUCTURE_TYPE_LATENCY_TIMINGS_FRAME_REPORT_NV };
+-    getLatencyTimings(1, &report);
++    const uint32_t reportCount = getLatencyTimings(1, &report);
+ 
+     std::lock_guard lock(m_surfaceMutex);
+ 
+     PresenterLatencyInfo result = {};
+-    result.frameLatencyUs = report.gpuRenderEndTimeUs - (report.inputSampleTimeUs ? report.inputSampleTimeUs : report.simStartTimeUs);
++    const uint64_t start = report.inputSampleTimeUs ? report.inputSampleTimeUs : report.simStartTimeUs;
++    if (reportCount && report.presentID && start && report.gpuRenderEndTimeUs >= start)
++      result.frameLatencyUs = report.gpuRenderEndTimeUs - start;
+     result.sleepCount = m_latencySleepCounter;
+     result.sleepDurationUs = m_latencySleepDurationUs;
+     return result;
+diff --git a/src/dxvk/dxvk_presenter.h b/src/dxvk/dxvk_presenter.h
+index b06c542..ca61c13 100644
+--- a/src/dxvk/dxvk_presenter.h
++++ b/src/dxvk/dxvk_presenter.h
+@@ -403,6 +403,7 @@ namespace dxvk {
+ 
+     std::optional<VkLatencySleepModeInfoNV> m_latencySleepMode;
+     VkSemaphore                 m_latencySemaphore = VK_NULL_HANDLE;
++    uint64_t                    m_latencySleepSignalValue = 0u;
+     uint64_t                    m_latencySleepCounter = 0u;
+     uint64_t                    m_latencySleepDurationUs = 0u;
+ 
