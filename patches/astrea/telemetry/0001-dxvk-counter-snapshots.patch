@@ -1,0 +1,101 @@
+--- a/src/dxvk/dxvk_device.h
++++ b/src/dxvk/dxvk_device.h
+@@ -1,4 +1,7 @@
+ #pragma once
++
++#include <atomic>
++#include <chrono>
+ 
+ #include "dxvk_adapter.h"
+ #include "dxvk_buffer.h"
+@@ -767,6 +770,11 @@
+     sync::Spinlock              m_statLock;
+     DxvkStatCounters            m_statCounters;
+ 
++    // Diagnostic sampling only. Zero device ID means disabled.
++    uint64_t                    m_astreaTelemetryId = 0;
++    std::atomic<int64_t>        m_astreaNextSampleUs = { 0 };
++    void sampleAstreaTelemetry() noexcept;
++
+     DxvkRecycler<DxvkCommandList, MaxNumQueuedCommandBuffers> m_recycledCommandLists;
+ 
+     DxvkSubmissionQueue         m_submissionQueue;
+--- a/src/dxvk/dxvk_device.cpp
++++ b/src/dxvk/dxvk_device.cpp
+@@ -40,6 +40,16 @@
+       m_shaderCache = DxvkShaderCache::getInstance();
+ 
+     logBindingModel();
++
++    if (env::getEnvVar("ASTREA_DXVK_TELEMETRY") == "1"
++     && Logger::logLevel() <= LogLevel::Info) {
++      static std::atomic<uint64_t> nextId = { 1 };
++      m_astreaTelemetryId = nextId.fetch_add(1, std::memory_order_relaxed);
++      m_astreaNextSampleUs.store(
++        std::chrono::duration_cast<std::chrono::microseconds>(
++          std::chrono::steady_clock::now().time_since_epoch()).count(),
++        std::memory_order_relaxed);
++    }
+   }
+   
+   
+@@ -602,8 +612,57 @@
+ 
+     m_submissionQueue.present(presentInfo);
+     
+-    std::lock_guard<sync::Spinlock> statLock(m_statLock);
+-    m_statCounters.addCtr(DxvkStatCounter::QueuePresentCount, 1);
++    {
++      std::lock_guard<sync::Spinlock> statLock(m_statLock);
++      m_statCounters.addCtr(DxvkStatCounter::QueuePresentCount, 1);
++    }
++
++    if (m_astreaTelemetryId)
++      sampleAstreaTelemetry();
++  }
++
++
++  void DxvkDevice::sampleAstreaTelemetry() noexcept {
++    // Do not sample while holding the statistics lock. Only one presenter
++    // per device can claim a given one-second sampling window.
++    const int64_t now = std::chrono::duration_cast<std::chrono::microseconds>(
++      std::chrono::steady_clock::now().time_since_epoch()).count();
++    int64_t next = m_astreaNextSampleUs.load(std::memory_order_relaxed);
++
++    if (now < next || !m_astreaNextSampleUs.compare_exchange_strong(
++        next, now + 1000000, std::memory_order_relaxed))
++      return;
++
++    try {
++      const auto counters = getStatCounters();
++      auto value = [&] (DxvkStatCounter c) { return counters.getCtr(c); };
++
++      Logger::info(str::format(R"(ASTREA_DXVK_V1 {"device":)", m_astreaTelemetryId,
++        R"(,"steady_us":)", now,
++        R"(,"presents":)", value(DxvkStatCounter::QueuePresentCount),
++        R"(,"submits":)", value(DxvkStatCounter::QueueSubmitCount),
++        R"(,"draws":)", value(DxvkStatCounter::CmdDrawCalls),
++        R"(,"dispatches":)", value(DxvkStatCounter::CmdDispatchCalls),
++        R"(,"barriers":)", value(DxvkStatCounter::CmdBarrierCount),
++        R"(,"cs_chunks":)", value(DxvkStatCounter::CsChunkCount),
++        R"(,"cs_sync_count":)", value(DxvkStatCounter::CsSyncCount),
++        R"(,"cs_sync_us":)", value(DxvkStatCounter::CsSyncTicks),
++        R"(,"cs_idle_us":)", value(DxvkStatCounter::CsIdleTicks),
++        R"(,"gpu_sync_count":)", value(DxvkStatCounter::GpuSyncCount),
++        R"(,"gpu_sync_us":)", value(DxvkStatCounter::GpuSyncTicks),
++        R"(,"gpu_idle_us":)", value(DxvkStatCounter::GpuIdleTicks),
++        R"(,"pipe_done":)", value(DxvkStatCounter::PipeTasksDone),
++        R"(,"pipe_total":)", value(DxvkStatCounter::PipeTasksTotal),
++        R"(,"pipe_graphics":)", value(DxvkStatCounter::PipeCountGraphics),
++        R"(,"pipe_compute":)", value(DxvkStatCounter::PipeCountCompute),
++        R"(,"desc_pools":)", value(DxvkStatCounter::DescriptorPoolCount),
++        R"(,"desc_sets":)", value(DxvkStatCounter::DescriptorSetCount),
++        R"(,"desc_heap_bytes":)", value(DxvkStatCounter::DescriptorHeapSize),
++        R"(,"desc_used_bytes":)", value(DxvkStatCounter::DescriptorHeapUsed),
++        R"(,"desc_copy_us":)", value(DxvkStatCounter::DescriptorCopyBusyTicks), "}"));
++    } catch (...) {
++      // Diagnostics must never propagate an exception into presentation.
++    }
+   }
+ 
+ 
