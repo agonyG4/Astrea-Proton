@@ -1,0 +1,48 @@
+--- a/libs/vkd3d/memory.c
++++ b/libs/vkd3d/memory.c
+@@ -1970,6 +1970,18 @@
+     pthread_mutex_destroy(&allocator->mutex);
+ }
+ 
++/* Power-of-two chunk sizes, bounded by the existing 2 MiB VA granularity. */
++static bool astrea_chunk_retry_size(VkDeviceSize current, VkDeviceSize required, VkDeviceSize *next)
++{
++    VkDeviceSize minimum = max(required, VKD3D_VA_BLOCK_SIZE);
++
++    if (current / 2 < minimum)
++        return false;
++
++    *next = current / 2;
++    return true;
++}
++
+ static HRESULT vkd3d_memory_allocator_try_add_chunk(struct vkd3d_memory_allocator *allocator, struct d3d12_device *device,
+         const D3D12_HEAP_PROPERTIES *heap_properties, D3D12_HEAP_FLAGS heap_flags, uint32_t type_mask,
+         VkMemoryPropertyFlags optional_properties,
+@@ -2017,8 +2029,24 @@
+         return E_OUTOFMEMORY;
+     }
+ 
+-    if (FAILED(hr = vkd3d_memory_chunk_create(device, allocator, &alloc_info, &object)))
+-        return hr;
++    /* Preserve the normal chunk size. On allocation pressure, try smaller
++     * chunks before the caller falls back to non-device-local memory.
++     * Never shrink below the request or the VA map's minimum block size.
++     * Keep retries bounded to avoid allocation storms under real OOM. */
++    for (;;)
++    {
++        VkDeviceSize next_size;
++
++        hr = vkd3d_memory_chunk_create(device, allocator, &alloc_info, &object);
++        if (SUCCEEDED(hr))
++            break;
++
++        if (hr != E_OUTOFMEMORY ||
++                !astrea_chunk_retry_size(alloc_info.memory_requirements.size, minimum_size, &next_size))
++            return hr;
++
++        alloc_info.memory_requirements.size = next_size;
++    }
+ 
+     allocator->chunks[allocator->chunks_count++] = *chunk = object;
+     return S_OK;
