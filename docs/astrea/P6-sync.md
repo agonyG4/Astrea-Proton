@@ -7,3 +7,18 @@ Kaiser: i5-10400F, 6 physical cores/12 logical CPUs (siblings 0/6 through 5/11),
 scripts/astrea-test-ntsync.sh compiles against the exact pinned Wine server/ntsync_tmp.h, not whichever header happens to be installed on the host. Uses a private device instance and temporary test objects, no existing Wine prefix, no game or system modification. Bounded waits and a process timeout. Tests actual kernel events (auto/manual/reset/timeout), semaphores, WaitAll atomicity, WaitAny index, recursive and abandoned mutexes and 10000 cross-thread event round trips. Three runs passed on Kaiser. Timings are descriptive host microbenchmarks only, not a comparison against FSync or proof of game FPS improvement. Steam runtime device accessibility, actual per-prefix backend selection and game compatibility still need validation with the finished Proton distribution. Main build remains stopped.
 
 For runtime validation later, inspect wineserver's startup messages in a fresh test prefix with PROTON_LOG=1. Never switch synchronization backends mid-session. The next stages should examine queue wait predicates, wakeups, cache contention and scheduling separately; avoid changing spin counts or thread priority without evidence.
+
+## P6.2 — Contention
+RecursiveSpinlock and ScopedDeviceLock contested acquisition use a relaxed owner read before CAS. Busy owners no longer require a locked RMW on every probe. Successful CAS remains acquire and unlock remains release or stronger. No changes to recursive ownership or scoped guard lifetime.
+
+## P6.3 — Active wait
+Keep upstream spin counts and yield behavior (200/2000 probes). Read-before-CAS reduces write traffic while waiting; no unmeasured adaptive spin threshold or real-time scheduler change.
+
+## P6.4 — Atomic ordering
+TicketLock ticket allocation and owner-only increment read use relaxed ordering; acquisition of serving remains acquire. try_lock now acquires the serving value to synchronize with the previous owner's release rather than relying on the unrelated ticket counter. Spinlock initial probe uses relaxed ordering; successful exchange still acquires. GPU idle statistic uses relaxed operations (advisory only).
+
+## P6.5 — Wakeups
+Separate DXVK finish-ready condition from submit-empty condition. The sole submit and finish workers get a notification on their respective empty-to-nonempty transitions; submit-empty waiters broadcast only on transition to empty. Existing completion notifications and generic resource predicates preserved. On failed forwarding, notify capacity waiters when the submit entry is removed without entering finish queue. Wake both workers at shutdown. VKD3D's queue_cond is shared with drain waiters: do not blindly coalesce it or change drain ordering. Threaded invariant tests planned for P6.7.
+
+## P6.6 — Scheduling
+Host --sched optionally collects leader-thread Cpus_allowed_list and voluntary/nonvoluntary context-switch counters. Explicit PIDs only, recheck identity, unavailable metrics stay missing. These are leader counters, not sums across threads. No pinning, priorities, SMT disabling or kernel policy changes. Existing topology experiment remains opt-in; a fixed mask would compete with game and driver workers. Live two-sample smoke test passed. All supported patch profiles compose; eight SDK syntax checks on actual changed DXVK units passed. No runtime performance measurement or complete build. Main build remains stopped.

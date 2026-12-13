@@ -1,0 +1,93 @@
+--- a/src/dxvk/dxvk_queue.cpp
++++ b/src/dxvk/dxvk_queue.cpp
+@@ -35,6 +35,7 @@
+ 
+     m_appendCond.notify_all();
+     m_submitCond.notify_all();
++    m_finishReadyCond.notify_all();
+ 
+     m_submitThread.join();
+     m_finishThread.join();
+@@ -57,8 +58,10 @@
+     entry.timeline = submissionId;
+     entry.submit = std::move(submitInfo);
+ 
++    const bool wake = m_submitQueue.empty();
+     m_submitQueue.push(std::move(entry));
+-    m_appendCond.notify_all();
++    if (wake)
++      m_appendCond.notify_one();
+   }
+ 
+ 
+@@ -69,8 +72,10 @@
+     DxvkSubmitEntry entry = { };
+     entry.present = std::move(presentInfo);
+ 
++    const bool wake = m_submitQueue.empty();
+     m_submitQueue.push(std::move(entry));
+-    m_appendCond.notify_all();
++    if (wake)
++      m_appendCond.notify_one();
+   }
+ 
+ 
+@@ -178,7 +183,10 @@
+           (entry.present.presenter && status != VK_ERROR_DEVICE_LOST);
+ 
+         if (doForward) {
++          const bool wake = m_finishQueue.empty();
+           m_finishQueue.push(std::move(entry));
++          if (wake)
++            m_finishReadyCond.notify_one();
+         } else {
+           Logger::err(str::format("DxvkSubmissionQueue: Command submission failed: ", status));
+           m_lastError = status;
+@@ -188,7 +196,12 @@
+         }
+ 
+         m_submitQueue.pop();
+-        m_submitCond.notify_all();
++        if (m_submitQueue.empty())
++          m_submitCond.notify_all();
++        // Failed submissions do not enter the finish queue, so capacity
++        // waiters must be notified here rather than by the finish worker.
++        if (!doForward)
++          m_finishCond.notify_all();
+       }
+ 
+       // Good time to invoke allocator tasks now since we
+@@ -210,12 +223,12 @@
+       if (m_finishQueue.empty()) {
+         auto t0 = dxvk::high_resolution_clock::now();
+ 
+-        m_submitCond.wait(lock, [this] {
++        m_finishReadyCond.wait(lock, [this] {
+           return m_stopped.load() || !m_finishQueue.empty();
+         });
+ 
+         auto t1 = dxvk::high_resolution_clock::now();
+-        m_gpuIdle += std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count();
++        m_gpuIdle.fetch_add(std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count(), std::memory_order_relaxed);
+       }
+ 
+       if (m_stopped.load())
+--- a/src/dxvk/dxvk_queue.h
++++ b/src/dxvk/dxvk_queue.h
+@@ -74,7 +74,7 @@
+      * \returns Accumulated GPU idle time, in us
+      */
+     uint64_t gpuIdleTicks() const {
+-      return m_gpuIdle.load();
++      return m_gpuIdle.load(std::memory_order_relaxed);
+     }
+ 
+     /**
+@@ -191,6 +191,7 @@
+     
+     dxvk::condition_variable    m_appendCond;
+     dxvk::condition_variable    m_submitCond;
++    dxvk::condition_variable    m_finishReadyCond;
+     dxvk::condition_variable    m_finishCond;
+ 
+     std::queue<DxvkSubmitEntry> m_submitQueue;

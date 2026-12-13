@@ -164,6 +164,19 @@ def process_memory(pid):
     except (OSError, ValueError):
         return None
 
+def process_sched(pid):
+    # These status counters belong to the thread-group leader, not all threads.
+    fields = {"voluntary_ctxt_switches", "nonvoluntary_ctxt_switches", "Cpus_allowed_list"}
+    try:
+        result = {}
+        for line in (PROC / str(pid) / "status").read_text().splitlines():
+            key, _, value = line.partition(":")
+            if key in fields:
+                result[key] = value.strip() if key == "Cpus_allowed_list" else int(value)
+        return result or None
+    except (OSError, ValueError):
+        return None
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--output", required=True, type=Path)
@@ -171,6 +184,7 @@ def main():
     p.add_argument("--interval", type=float, default=1)
     p.add_argument("--pid", type=int, action="append", default=[])
     p.add_argument("--pss", action="store_true", help="opt-in smaps_rollup sampling for explicit PIDs")
+    p.add_argument("--sched", action="store_true", help="sample leader affinity and context-switch counts")
     p.add_argument("--gpu", type=int, default=0)
     p.add_argument("--label", default="unlabeled")
     args = p.parse_args()
@@ -207,7 +221,7 @@ def main():
                       kernel=platform.release(), logical_cpus=os.cpu_count(),
                       page_bytes=PAGE, clock_ticks_per_s=HZ,
                       gpu_index=args.gpu, nvml_available=gpu is not None,
-                      pss_enabled=args.pss, pids=sorted(set(args.pid))))
+                      pss_enabled=args.pss, sched_enabled=args.sched, pids=sorted(set(args.pid))))
             old_cpu = cpu_ticks()
             old_proc = {pid: process_stat(pid) for pid in set(args.pid)}
             old_t = t0
@@ -237,6 +251,13 @@ def main():
                             now = None
                         else:
                             now["memory_detail"] = memory
+                    if now and args.sched:
+                        sched = process_sched(pid)
+                        identity = process_stat(pid)
+                        if not identity or identity["start_ticks"] != now["start_ticks"]:
+                            now = None
+                        else:
+                            now["leader_sched"] = sched
                     procs[str(pid)] = now
                     # A disappeared process is not silently reattached.
                     old_proc[pid] = now if prev is not None else None
