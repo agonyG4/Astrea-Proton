@@ -1,0 +1,8 @@
+# P1.8 — Media correctness before backend replacement
+
+GE source e981725a5170b68a59b24cdc8360cd78e47960fb; Valve Wine 9e1b158b072aa45e46e316b60cfac44dedeaed3b; FFmpeg a77521cd5d27e955b16e8097eecefc779ffdcb6d.
+Import GE 0056 (serial work item reference release) after auditing the retained list and finalizer references. Adapt GE 0082 to the current Winedmo callback: filter disabled messages, preserve error severity, avoid TEB-dependent Wine logging from native FFmpeg threads. A standalone callback fixture tests filtering, severity and newline sanitization. Both patches apply together and compose with the current audio and Wayland candidates. Full Wine compilation and actual media playback remain untested.
+
+The Valve base already has a Winedmo demuxer and GStreamer decoding; GE replaces the GStreamer backend with FFmpeg transforms and ships broader FFmpeg capabilities. GE 0001 does not apply directly, nor do the packed NV12 fast path (0074) and bounded H.264 decoder threading (0076). The SourceReader rework (0002) applies textually but is coupled to changed media-source behavior, so it is not imported as an independent fix. Keep the baseline FFmpeg configuration and decoder paths until the entire backend can be rebased and tested. GE uses a different FFmpeg revision (9047fa1b084f76b1b4d065af2d743df1b40dfb56).
+
+Candidate tests: repeated video open/close and process RSS, startup cutscenes, seek/flush/EOS, H.264/WMV/AAC playback, audio synchronization and 4K NV12 frame delivery. Compare CPU and p95/p99 frame times at equal settings. Do not claim NVDEC acceleration: neither these fixes nor GE's shown FFmpeg configuration establish a hardware decoding path. Preserve media correctness and no quality reduction.

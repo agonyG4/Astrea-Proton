@@ -1,0 +1,40 @@
+--- a/dlls/winedmo/unixlib.c
++++ b/dlls/winedmo/unixlib.c
+@@ -24,6 +24,8 @@
+ 
+ #ifdef HAVE_FFMPEG
+ 
++#include <stdio.h>
++
+ #include "unix_private.h"
+ #include "wine/debug.h"
+ 
+@@ -107,10 +109,26 @@
+ 
+ static void vlog( void *ctx, int level, const char *fmt, va_list va_args )
+ {
++    static const char * const classes[] = {"fixme", "err", "warn", "trace"};
+     enum __wine_debug_class dbcl = __WINE_DBCL_TRACE;
++    char buffer[512];
++    char *p;
++    int prefix = 1;
++
+     if (level <= AV_LOG_ERROR) dbcl = __WINE_DBCL_ERR;
+-    if (level <= AV_LOG_WARNING) dbcl = __WINE_DBCL_WARN;
+-    wine_dbg_vlog( dbcl, __wine_dbch___default, __func__, fmt, va_args );
++    else if (level <= AV_LOG_WARNING) dbcl = __WINE_DBCL_WARN;
++
++    if (!(__wine_dbg_get_channel_flags( __wine_dbch___default ) & (1 << dbcl))) return;
++
++    av_log_format_line( ctx, level, fmt, va_args, buffer, sizeof(buffer), &prefix );
++    for (p = buffer; *p; ++p)
++    {
++        if (*p == '\r' || *p == '\n') *p = ' ';
++    }
++
++    /* Native FFmpeg worker threads have no Wine TEB. Do not enter the
++     * Wine thread-local logging path from this callback. */
++    fprintf( stderr, "%s:dmo:vlog %s\n", classes[dbcl], buffer );
+ }
+ 
+ static const char *debugstr_version( UINT version )
