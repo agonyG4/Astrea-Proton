@@ -1,0 +1,37 @@
+--- a/dlls/winewayland.drv/wayland_surface.c
++++ b/dlls/winewayland.drv/wayland_surface.c
+@@ -26,6 +26,8 @@
+ 
+ #include <assert.h>
+ #include <stdlib.h>
++#include <stdio.h>
++#include <string.h>
+ #include <unistd.h>
+ 
+ #include "waylanddrv.h"
+@@ -267,8 +269,23 @@
+     if (!surface->xdg_toplevel) goto err;
+     xdg_toplevel_add_listener(surface->xdg_toplevel, &xdg_toplevel_listener, surface->hwnd);
+ 
+-    if (process_name)
+-        xdg_toplevel_set_app_id(surface->xdg_toplevel, process_name);
++    {
++        const char *steam_id = getenv("SteamAppId");
++        char app_id[32];
++        size_t len = steam_id ? strlen(steam_id) : 0;
++
++        /* Typhon and Steam recognize numeric steam_app_<appid> identities.
++         * Keep the original process identity for non-Steam applications. */
++        if (len && len <= 10 && steam_id[0] != '0' &&
++            strspn(steam_id, "0123456789") == len &&
++            strtoull(steam_id, NULL, 10) <= 4294967295ULL)
++        {
++            snprintf(app_id, sizeof(app_id), "steam_app_%s", steam_id);
++            xdg_toplevel_set_app_id(surface->xdg_toplevel, app_id);
++        }
++        else if (process_name)
++            xdg_toplevel_set_app_id(surface->xdg_toplevel, process_name);
++    }
+ 
+     if (!NtUserInternalGetWindowText(surface->hwnd, text, ARRAY_SIZE(text)))
+         text[0] = 0;
