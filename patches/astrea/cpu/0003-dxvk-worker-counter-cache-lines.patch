@@ -1,0 +1,88 @@
+--- /dev/null
++++ b/src/dxvk/dxvk_astrea_worker_stats.h
+@@ -0,0 +1,22 @@
++#pragma once
++
++#include <atomic>
++#include <cstddef>
++#include <cstdint>
++
++#include "../util/util_math.h"
++
++namespace dxvk {
++
++  // Producers and compiler workers update different counters.
++  // Keep both away from the queue lock and each other.
++  struct DxvkPipelineWorkerCounters {
++    alignas(CACHE_LINE_SIZE) std::atomic<uint64_t> total = { 0ull };
++    alignas(CACHE_LINE_SIZE) std::atomic<uint64_t> completed = { 0ull };
++  };
++
++  static_assert(alignof(DxvkPipelineWorkerCounters) == CACHE_LINE_SIZE);
++  static_assert(offsetof(DxvkPipelineWorkerCounters, completed) == CACHE_LINE_SIZE);
++  static_assert(sizeof(DxvkPipelineWorkerCounters) == 2 * CACHE_LINE_SIZE);
++
++}
+--- a/src/dxvk/dxvk_pipemanager.h
++++ b/src/dxvk/dxvk_pipemanager.h
+@@ -5,6 +5,7 @@
+ #include <queue>
+ #include <unordered_map>
+ 
++#include "dxvk_astrea_worker_stats.h"
+ #include "dxvk_compute.h"
+ #include "dxvk_graphics.h"
+ 
+@@ -70,8 +71,11 @@
+      */
+     DxvkPipelineWorkerStats getStats() const {
+       DxvkPipelineWorkerStats result;
+-      result.tasksCompleted = m_tasksCompleted.load(std::memory_order_relaxed);
+-      result.tasksTotal = m_tasksTotal.load(std::memory_order_relaxed);
++      result.tasksCompleted = m_taskCounters.completed.load(std::memory_order_relaxed);
++      result.tasksTotal = m_taskCounters.total.load(std::memory_order_relaxed);
++      // These are advisory counters, not a coherent transaction.
++      if (result.tasksTotal < result.tasksCompleted)
++        result.tasksTotal = result.tasksCompleted;
+       return result;
+     }
+ 
+@@ -132,8 +136,7 @@
+ 
+     DxvkDevice*                       m_device;
+ 
+-    std::atomic<uint64_t>             m_tasksTotal     = { 0ull };
+-    std::atomic<uint64_t>             m_tasksCompleted = { 0ull };
++    DxvkPipelineWorkerCounters        m_taskCounters;
+ 
+     dxvk::mutex                       m_lock;
+     std::array<PipelineBucket, 3>     m_buckets;
+--- a/src/dxvk/dxvk_pipemanager.cpp
++++ b/src/dxvk/dxvk_pipemanager.cpp
+@@ -24,7 +24,7 @@
+     std::unique_lock lock(m_lock);
+     this->startWorkers();
+ 
+-    m_tasksTotal.fetch_add(1, std::memory_order_relaxed);
++    m_taskCounters.total.fetch_add(1, std::memory_order_relaxed);
+ 
+     m_buckets[uint32_t(priority)].queue.emplace(library);
+     notifyWorkers(priority);
+@@ -39,7 +39,7 @@
+     this->startWorkers();
+ 
+     pipeline->acquirePipeline();
+-    m_tasksTotal.fetch_add(1, std::memory_order_relaxed);
++    m_taskCounters.total.fetch_add(1, std::memory_order_relaxed);
+ 
+     m_buckets[uint32_t(priority)].queue.emplace(pipeline, state);
+     notifyWorkers(priority);
+@@ -173,7 +173,7 @@
+         entry.graphicsPipeline->releasePipeline();
+       }
+ 
+-      m_tasksCompleted.fetch_add(1, std::memory_order_relaxed);
++      m_taskCounters.completed.fetch_add(1, std::memory_order_relaxed);
+     }
+   }
+ 

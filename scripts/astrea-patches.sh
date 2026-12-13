@@ -19,7 +19,7 @@ base[vkd3d-proton]=0959f0e49d67d28d02f3dcc529435dfbeefb5d1c
 vkd=(patches/astrea/ge/vkd3d-proton/0001-vkd3d-bound-present-waits-during-swapchain-drain.patch patches/astrea/ge/vkd3d-proton/0003-vkd3d-print-the-version-string-of-dirty-tree-builds.patch)
 descriptor=patches/astrea/ge/vkd3d-proton/0006-vkd3d-disable-descriptor-heap-on-nvidia.patch
 low=patches/astrea/experimental/vkd3d-low-latency.patch
-dxvk=(patches/astrea/ge/dxvk/dxvk-preserve-swapchain-on-acquire-backpressure.patch patches/astrea/cpu/0001-dxvk-topology-workers.patch patches/astrea/cpu/0002-dxvk-relaxed-worker-statistics.patch)
+dxvk=(patches/astrea/ge/dxvk/dxvk-preserve-swapchain-on-acquire-backpressure.patch patches/astrea/cpu/0001-dxvk-topology-workers.patch patches/astrea/cpu/0002-dxvk-relaxed-worker-statistics.patch patches/astrea/cpu/0003-dxvk-worker-counter-cache-lines.patch)
 wine=(patches/astrea/experimental/wayland/0001-pointer-constraint-commit.patch patches/astrea/experimental/wayland/0002-steam-app-id.patch patches/astrea/experimental/media/0001-rtworkq-release-completed-items.patch patches/astrea/experimental/media/0002-winedmo-worker-safe-logging.patch)
 pipewire=patches/astrea/experimental/wine-pipewire-audio.patch
 tree_for() {
