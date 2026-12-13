@@ -1,0 +1,92 @@
+diff --git a/libs/vkd3d/command.c b/libs/vkd3d/command.c
+index c97af6a..6a9a931 100644
+--- a/libs/vkd3d/command.c
++++ b/libs/vkd3d/command.c
+@@ -26545,6 +26545,13 @@ static void *d3d12_command_queue_submission_worker_main(void *userdata)
+     VKD3D_UNUSED unsigned int i;
+     HRESULT hr;
+ 
++    char astrea_env[8];
++    bool astrea_enabled;
++    uint64_t astrea_start = 0, astrea_last = 0, astrea_begin = 0;
++    uint64_t astrea_jobs = 0, astrea_cmds = 0, astrea_peak = 0;
++    uint64_t astrea_counts[VKD3D_SUBMISSION_RESOURCE_RETAIN + 1] = {0};
++    uint64_t astrea_ns[VKD3D_SUBMISSION_RESOURCE_RETAIN + 1] = {0};
++
+     VKD3D_REGION_DECL(queue_wait);
+     VKD3D_REGION_DECL(queue_signal);
+     VKD3D_REGION_DECL(queue_execute);
+@@ -26552,6 +26559,12 @@ static void *d3d12_command_queue_submission_worker_main(void *userdata)
+     vkd3d_set_thread_name("vkd3d_queue");
+     queue->submission_thread_tid = vkd3d_get_current_thread_id();
+ 
++    astrea_enabled = vkd3d_get_env_var("ASTREA_VKD3D_TELEMETRY", astrea_env, sizeof(astrea_env))
++            && !strcmp(astrea_env, "1");
++    if (astrea_enabled)
++        astrea_start = astrea_last = vkd3d_get_current_time_ns();
++
++
+     if (FAILED(hr = d3d12_command_queue_transition_pool_init(&pool, queue)))
+         ERR("Failed to initialize transition pool.\n");
+ 
+@@ -26561,11 +26574,21 @@ static void *d3d12_command_queue_submission_worker_main(void *userdata)
+         while (queue->submissions_count == 0)
+             pthread_cond_wait(&queue->queue_cond, &queue->queue_lock);
+ 
++        if (astrea_enabled && queue->submissions_count > astrea_peak)
++            astrea_peak = queue->submissions_count;
++
+         queue->submissions_count--;
+         submission = queue->submissions[0];
+         memmove(queue->submissions, queue->submissions + 1, queue->submissions_count * sizeof(submission));
+         pthread_mutex_unlock(&queue->queue_lock);
+ 
++        if (astrea_enabled)
++        {
++            astrea_begin = vkd3d_get_current_time_ns();
++            if (submission.type == VKD3D_SUBMISSION_EXECUTE)
++                astrea_cmds += submission.execute.cmd_count;
++        }
++
+         if (submission.type != VKD3D_SUBMISSION_BIND_SPARSE)
+             d3d12_command_queue_flush_bind_sparse(queue);
+ 
+@@ -26693,6 +26716,38 @@ static void *d3d12_command_queue_submission_worker_main(void *userdata)
+ 
+         vkd3d_atomic_uint32_decrement(&queue->inflight_submissions, vkd3d_memory_order_release);
+         vkd3d_queue_timeline_trace_complete_execute(&queue->device->queue_timeline_trace, &queue->fence_worker, cookie);
++
++        if (astrea_enabled)
++        {
++            uint64_t now = vkd3d_get_current_time_ns();
++            unsigned int type = submission.type;
++            astrea_jobs++;
++            if (type < ARRAY_SIZE(astrea_counts))
++            {
++                astrea_counts[type]++;
++                astrea_ns[type] += now - astrea_begin;
++            }
++
++            if (now - astrea_last >= 1000000000ull)
++            {
++                INFO("ASTREA_VKD3D_V1 {\"tid\":%u,\"start_ns\":%"PRIu64",\"steady_ns\":%"PRIu64
++                        ",\"queue_type\":%u,\"jobs\":%"PRIu64",\"command_buffers\":%"PRIu64
++                        ",\"peak_pending\":%"PRIu64",\"execute\":%"PRIu64",\"wait\":%"PRIu64
++                        ",\"signal\":%"PRIu64",\"sparse\":%"PRIu64",\"callback\":%"PRIu64
++                        ",\"drain\":%"PRIu64",\"execute_ns\":%"PRIu64",\"wait_ns\":%"PRIu64
++                        ",\"signal_ns\":%"PRIu64",\"sparse_ns\":%"PRIu64",\"callback_ns\":%"PRIu64"}\n",
++                        queue->submission_thread_tid, astrea_start, now, (unsigned int)queue->desc.Type,
++                        astrea_jobs, astrea_cmds, astrea_peak,
++                        astrea_counts[VKD3D_SUBMISSION_EXECUTE], astrea_counts[VKD3D_SUBMISSION_WAIT],
++                        astrea_counts[VKD3D_SUBMISSION_SIGNAL], astrea_counts[VKD3D_SUBMISSION_BIND_SPARSE],
++                        astrea_counts[VKD3D_SUBMISSION_QUEUE_USING_CALLBACK], astrea_counts[VKD3D_SUBMISSION_DRAIN],
++                        astrea_ns[VKD3D_SUBMISSION_EXECUTE], astrea_ns[VKD3D_SUBMISSION_WAIT],
++                        astrea_ns[VKD3D_SUBMISSION_SIGNAL], astrea_ns[VKD3D_SUBMISSION_BIND_SPARSE],
++                        astrea_ns[VKD3D_SUBMISSION_QUEUE_USING_CALLBACK]);
++                astrea_peak = 0;
++                astrea_last = now;
++            }
++        }
+     }
+ 
+ cleanup:
