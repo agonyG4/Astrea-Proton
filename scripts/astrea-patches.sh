@@ -5,7 +5,7 @@ sources=${ASTREA_SOURCE_ROOT:-$root}
 mode=${1:-check}
 profile=${ASTREA_PATCH_PROFILE:-standard}
 audio=${ASTREA_PIPEWIRE:-0}
-case "$mode" in check|apply|verify) ;; *) echo "Usage: $0 {check|apply|verify}" >&2; exit 2;; esac
+case "$mode" in check|apply|verify|restore) ;; *) echo "Usage: $0 {check|apply|verify|restore}" >&2; exit 2;; esac
 case "$profile" in baseline|standard|low-latency|descriptor-buffer) ;; *) echo "Invalid patch profile" >&2; exit 2;; esac
 case "$audio" in 0|1) ;; *) echo "Invalid ASTREA_PIPEWIRE" >&2; exit 2;; esac
 if [[ "$profile" == baseline && "$audio" == 1 ]]; then echo "Baseline cannot include PipeWire candidate" >&2; exit 2; fi
@@ -67,13 +67,19 @@ for c in "${components[@]}"; do
     GIT_INDEX_FILE="$idx" git -C "$sources/$c" add -A -- .
     actual[$c]=$(GIT_INDEX_FILE="$idx" git -C "$sources/$c" write-tree)
     original=$(git -C "$sources/$c" rev-parse "${base[$c]}^{tree}")
+    if [[ "$mode" == restore ]]; then
+        if [[ "${actual[$c]}" != "$original" && "${actual[$c]}" != "${expected[$c]}" ]]; then
+            echo "$c: unexpected working tree; refusing to restore" >&2; exit 1
+        fi
+        expected[$c]=$original
+    fi
     if [[ "${actual[$c]}" == "${expected[$c]}" ]]; then
         continue
     fi
-    if [[ "$mode" == verify || "${actual[$c]}" != "$original" ]]; then
+    if [[ "$mode" == verify || ( "$mode" == apply && "${actual[$c]}" != "$original" ) ]]; then
         echo "$c: unexpected working tree; refusing to overwrite changes or switch profiles" >&2; exit 1
     fi
-    git -C "$sources/$c" diff --binary "$original" "${expected[$c]}" > "$tmp/$c.patch"
+    git -C "$sources/$c" diff --binary "${actual[$c]}" "${expected[$c]}" > "$tmp/$c.patch"
     git -C "$sources/$c" apply --check --whitespace=nowarn "$tmp/$c.patch"
 done
 for c in "${components[@]}"; do

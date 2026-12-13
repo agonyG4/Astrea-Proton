@@ -4,7 +4,7 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 name=Astrea-Proton
 export ASTREA_SOURCE_ROOT="$PWD"
 action=${1:-check}
-case "$action" in check|configure|prepare|proton|redist|install) ;; *) echo "Usage: $0 {check|configure|prepare|proton|redist|install}" >&2; exit 2;; esac
+case "$action" in check|configure|prepare|restore|proton|redist|install) ;; *) echo "Usage: $0 {check|configure|prepare|restore|proton|redist|install}" >&2; exit 2;; esac
 command -v podman >/dev/null || { echo "Missing Podman" >&2; exit 1; }
 [[ "$(podman info --format '{{.Host.Security.Rootless}}')" == true ]] || { echo "Rootless Podman required" >&2; exit 1; }
 if [[ "$action" == check ]]; then
@@ -28,6 +28,11 @@ for id in $(podman ps -q); do
         echo "An existing SDK container is using this build directory" >&2; exit 1
     fi
 done
+if [[ "$action" == restore ]]; then
+    scripts/astrea-patches.sh restore
+    ASTREA_PATCH_PROFILE=baseline ASTREA_PIPEWIRE=0 scripts/astrea-patches.sh verify
+    exit 0
+fi
 # Do not silently retain optional NVIDIA files in a reused distribution.
 dist="build/build-$name/dist/files/lib"
 if [[ "$nvml" == 0 && ( -e "$dist/wine/x86_64-windows/nvml.dll" || -e "$dist/wine/x86_64-unix/nvml.so" ) ]]; then
