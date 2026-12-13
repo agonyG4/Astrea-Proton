@@ -23,7 +23,8 @@ vkdtelemetry=patches/astrea/telemetry/0002-vkd3d-queue-snapshots.patch
 vkdmemory=patches/astrea/telemetry/0004-vkd3d-memory-budget.patch
 vkdreflex=patches/astrea/experimental/latency/0002-vkd3d-reflex-sleep-result.patch
 vkdreports=patches/astrea/experimental/latency/0004-vkd3d-reflex-report-accounting.patch
-dxvk=(patches/astrea/ge/dxvk/dxvk-preserve-swapchain-on-acquire-backpressure.patch patches/astrea/cpu/0001-dxvk-topology-workers.patch patches/astrea/cpu/0002-dxvk-relaxed-worker-statistics.patch patches/astrea/cpu/0003-dxvk-worker-counter-cache-lines.patch patches/astrea/cpu/0004-dxvk-cs-coalesce-wakeups.patch patches/astrea/telemetry/0001-dxvk-counter-snapshots.patch patches/astrea/telemetry/0003-dxvk-memory-budget.patch patches/astrea/experimental/wayland/0004-dxvk-swapchain-present-capabilities.patch patches/astrea/experimental/wayland/0005-dxvk-interrupt-present-wait-on-drain.patch patches/astrea/experimental/wayland/0006-dxvk-retire-swapchain-timing-state.patch patches/astrea/experimental/latency/0001-dxvk-reflex-sleep-result.patch patches/astrea/experimental/latency/0003-dxvk-reflex-report-accounting.patch)
+vkdfail=patches/astrea/experimental/latency/0006-vkd3d-reflex-failure-diagnostics.patch
+dxvk=(patches/astrea/ge/dxvk/dxvk-preserve-swapchain-on-acquire-backpressure.patch patches/astrea/cpu/0001-dxvk-topology-workers.patch patches/astrea/cpu/0002-dxvk-relaxed-worker-statistics.patch patches/astrea/cpu/0003-dxvk-worker-counter-cache-lines.patch patches/astrea/cpu/0004-dxvk-cs-coalesce-wakeups.patch patches/astrea/telemetry/0001-dxvk-counter-snapshots.patch patches/astrea/telemetry/0003-dxvk-memory-budget.patch patches/astrea/experimental/wayland/0004-dxvk-swapchain-present-capabilities.patch patches/astrea/experimental/wayland/0005-dxvk-interrupt-present-wait-on-drain.patch patches/astrea/experimental/wayland/0006-dxvk-retire-swapchain-timing-state.patch patches/astrea/experimental/latency/0001-dxvk-reflex-sleep-result.patch patches/astrea/experimental/latency/0003-dxvk-reflex-report-accounting.patch patches/astrea/experimental/latency/0005-dxvk-reflex-failure-diagnostics.patch)
 wine=(patches/astrea/experimental/wayland/0001-pointer-constraint-commit.patch patches/astrea/experimental/wayland/0002-steam-app-id.patch patches/astrea/experimental/wayland/0003-typhon-game-content-and-native-preference.patch patches/astrea/experimental/media/0001-rtworkq-release-completed-items.patch patches/astrea/experimental/media/0002-winedmo-worker-safe-logging.patch)
 pipewire=patches/astrea/experimental/wine-pipewire-audio.patch
 tree_for() {
@@ -45,7 +46,7 @@ done
 if [[ "$mode" == check ]]; then
     tree_for wine "${wine[@]}" "$pipewire"
     tree_for dxvk "${dxvk[@]}"
-    tree_for vkd3d-proton "${vkd[@]}" "$descriptor" "$vkdtelemetry" "$vkdmemory" "$vkdreflex" "$vkdreports"
+    tree_for vkd3d-proton "${vkd[@]}" "$descriptor" "$vkdtelemetry" "$vkdmemory" "$vkdreflex" "$vkdreports" "$vkdfail"
     tree_for vkd3d-proton "$low" "$vkdtelemetry" "$vkdmemory"
     echo "All supported series checked independently; no source changes."
     exit 0
@@ -57,8 +58,8 @@ else
     expected[wine]=$(tree_for wine "${wine[@]}")
     expected[dxvk]=$(tree_for dxvk "${dxvk[@]}")
     case "$profile" in
-        standard) expected[vkd3d-proton]=$(tree_for vkd3d-proton "${vkd[@]}" "$vkdtelemetry" "$vkdmemory" "$vkdreflex" "$vkdreports");;
-        descriptor-buffer) expected[vkd3d-proton]=$(tree_for vkd3d-proton "${vkd[@]}" "$descriptor" "$vkdtelemetry" "$vkdmemory" "$vkdreflex" "$vkdreports");;
+        standard) expected[vkd3d-proton]=$(tree_for vkd3d-proton "${vkd[@]}" "$vkdtelemetry" "$vkdmemory" "$vkdreflex" "$vkdreports" "$vkdfail");;
+        descriptor-buffer) expected[vkd3d-proton]=$(tree_for vkd3d-proton "${vkd[@]}" "$descriptor" "$vkdtelemetry" "$vkdmemory" "$vkdreflex" "$vkdreports" "$vkdfail");;
         low-latency) expected[vkd3d-proton]=$(tree_for vkd3d-proton "$low" "$vkdtelemetry" "$vkdmemory");;
     esac
 fi

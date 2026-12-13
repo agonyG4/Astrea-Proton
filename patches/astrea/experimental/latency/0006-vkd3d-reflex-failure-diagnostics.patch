@@ -1,0 +1,40 @@
+diff --git a/libs/vkd3d/swapchain.c b/libs/vkd3d/swapchain.c
+index ec965a3..16c7a6d 100644
+--- a/libs/vkd3d/swapchain.c
++++ b/libs/vkd3d/swapchain.c
+@@ -283,6 +283,7 @@ struct dxgi_vk_swap_chain
+ 
+         VkSemaphore low_latency_sem;
+         uint64_t low_latency_sem_value;
++        bool low_latency_sleep_warned;
+ 
+         struct low_latency_state low_latency_state;
+ 
+@@ -1900,7 +1901,10 @@ static void dxgi_vk_swap_chain_set_low_latency_state(struct dxgi_vk_swap_chain *
+         latency_sleep_mode_info.lowLatencyBoost = low_latency_state->boost;
+         latency_sleep_mode_info.minimumIntervalUs = low_latency_state->minimum_interval_us;
+ 
+-        VK_CALL(vkSetLatencySleepModeNV(chain->queue->device->vk_device, chain->present.vk_swapchain, &latency_sleep_mode_info));
++        VkResult vr = VK_CALL(vkSetLatencySleepModeNV(chain->queue->device->vk_device,
++                chain->present.vk_swapchain, &latency_sleep_mode_info));
++        if (vr != VK_SUCCESS)
++            WARN("Requested Reflex sleep mode rejected, vr %d.\n", vr);
+     }
+ 
+     chain->present.low_latency_state = *low_latency_state;
+@@ -3984,9 +3988,14 @@ void dxgi_vk_swap_chain_latency_sleep(struct dxgi_vk_swap_chain *chain)
+         {
+             chain->present.low_latency_sem_value = latency_sleep_info.value;
+             should_sleep = true;
++            chain->present.low_latency_sleep_warned = false;
+         }
+         else
+-            WARN("vkLatencySleepNV failed, vr %d.\n", vr);
++        {
++            if (!chain->present.low_latency_sleep_warned)
++                WARN("vkLatencySleepNV failed, vr %d.\n", vr);
++            chain->present.low_latency_sleep_warned = true;
++        }
+     }
+ 
+     pthread_mutex_unlock(&chain->present.low_latency_swapchain_lock);
