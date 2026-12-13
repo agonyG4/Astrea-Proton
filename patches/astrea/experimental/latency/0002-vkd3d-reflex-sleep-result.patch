@@ -1,0 +1,51 @@
+diff --git a/libs/vkd3d/swapchain.c b/libs/vkd3d/swapchain.c
+index d7823ca..a160538 100644
+--- a/libs/vkd3d/swapchain.c
++++ b/libs/vkd3d/swapchain.c
+@@ -3967,21 +3967,26 @@ void dxgi_vk_swap_chain_latency_sleep(struct dxgi_vk_swap_chain *chain)
+     VkSemaphoreWaitInfo sem_wait_info;
+     bool should_sleep = false;
+ 
+-    /* Increment the low latency sem value before the wait */
+-    chain->present.low_latency_sem_value++;
+-
+     memset(&latency_sleep_info, 0, sizeof(latency_sleep_info));
+     latency_sleep_info.sType = VK_STRUCTURE_TYPE_LATENCY_SLEEP_INFO_NV;
+     latency_sleep_info.pNext = NULL;
+     latency_sleep_info.signalSemaphore = chain->present.low_latency_sem;
+-    latency_sleep_info.value = chain->present.low_latency_sem_value;
+-
+     pthread_mutex_lock(&chain->present.low_latency_swapchain_lock);
+ 
++    /* Reserve the value only after the driver accepts the sleep. */
++    latency_sleep_info.value = chain->present.low_latency_sem_value + 1;
++
+     if (chain->present.vk_swapchain)
+     {
+-        should_sleep = true;
+-        VK_CALL(vkLatencySleepNV(chain->queue->device->vk_device, chain->present.vk_swapchain, &latency_sleep_info));
++        VkResult vr = VK_CALL(vkLatencySleepNV(chain->queue->device->vk_device,
++                chain->present.vk_swapchain, &latency_sleep_info));
++        if (vr == VK_SUCCESS)
++        {
++            chain->present.low_latency_sem_value = latency_sleep_info.value;
++            should_sleep = true;
++        }
++        else
++            WARN("vkLatencySleepNV failed, vr %d.\n", vr);
+     }
+ 
+     pthread_mutex_unlock(&chain->present.low_latency_swapchain_lock);
+@@ -3994,10 +3999,10 @@ void dxgi_vk_swap_chain_latency_sleep(struct dxgi_vk_swap_chain *chain)
+         sem_wait_info.flags = 0;
+         sem_wait_info.semaphoreCount = 1;
+         sem_wait_info.pSemaphores = &chain->present.low_latency_sem;
+-        sem_wait_info.pValues = &chain->present.low_latency_sem_value;
++        sem_wait_info.pValues = &latency_sleep_info.value;
+ 
+         cookie = vkd3d_queue_timeline_trace_register_low_latency_sleep(
+-                &chain->queue->device->queue_timeline_trace, chain->present.low_latency_sem_value);
++                &chain->queue->device->queue_timeline_trace, latency_sleep_info.value);
+         VK_CALL(vkWaitSemaphores(chain->queue->device->vk_device, &sem_wait_info, UINT64_MAX));
+         vkd3d_queue_timeline_trace_complete_low_latency_sleep(
+                 &chain->queue->device->queue_timeline_trace, cookie);
