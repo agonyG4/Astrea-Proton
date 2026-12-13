@@ -1,0 +1,94 @@
+--- a/libs/vkd3d/memory.c
++++ b/libs/vkd3d/memory.c
+@@ -39,23 +39,26 @@
+     struct vkd3d_memory_transfer_tracked_resource *tracked_resources;
+     size_t i, tracked_resource_size, tracked_resource_count;
+     struct vkd3d_memory_transfer_queue *queue = userdata;
+-    bool running = true;
+     unsigned int small_batches = 0;
+ 
+     tracked_resources = NULL;
+     tracked_resource_size = 0;
+     tracked_resource_count = 0;
+ 
+-    while (running)
++    for (;;)
+     {
+         struct vkd3d_memory_transfer_tracked_resource *old_tracked_resources;
+         size_t old_tracked_resource_size;
+ 
+         pthread_mutex_lock(&queue->mutex);
+ 
+-        while (!queue->tracked_resource_count)
+-        {
++        while (!queue->tracked_resource_count && !queue->astrea_stop)
+             pthread_cond_wait(&queue->cond, &queue->mutex);
++
++        if (!queue->tracked_resource_count && queue->astrea_stop)
++        {
++            pthread_mutex_unlock(&queue->mutex);
++            break;
+         }
+ 
+         old_tracked_resources = tracked_resources;
+@@ -75,13 +78,8 @@
+         {
+             const struct vkd3d_memory_transfer_tracked_resource *entry = &tracked_resources[i];
+ 
+-            if (entry->resource)
+-            {
+-                vkd3d_memory_transfer_queue_wait_semaphore(queue, entry->semaphore_value, UINT64_MAX);
+-                vkd3d_release_tracked_resource(entry->resource);
+-            }
+-            else
+-                running = false;
++            vkd3d_memory_transfer_queue_wait_semaphore(queue, entry->semaphore_value, UINT64_MAX);
++            vkd3d_release_tracked_resource(entry->resource);
+         }
+ 
+         /* Release private metadata after sustained low use of a large
+@@ -117,8 +115,7 @@
+         return;
+     }
+ 
+-    if (resource)
+-        vkd3d_acquire_tracked_resource(resource);
++    vkd3d_acquire_tracked_resource(resource);
+ 
+     entry = &queue->tracked_resources[queue->tracked_resource_count++];
+     entry->resource = resource;
+@@ -129,13 +126,21 @@
+         pthread_cond_signal(&queue->cond);
+ }
+ 
++/* Shutdown must not depend on allocating a sentinel under memory pressure.
++ * As with the original cleanup, producers must already be quiescent. */
++static void astrea_stop_transfer_worker(struct vkd3d_memory_transfer_queue *queue)
++{
++    pthread_mutex_lock(&queue->mutex);
++    queue->astrea_stop = true;
++    pthread_cond_signal(&queue->cond);
++    pthread_mutex_unlock(&queue->mutex);
++}
++
+ void vkd3d_memory_transfer_queue_cleanup(struct vkd3d_memory_transfer_queue *queue)
+ {
+     const struct vkd3d_vk_device_procs *vk_procs = &queue->device->vk_procs;
+ 
+-    pthread_mutex_lock(&queue->mutex);
+-    vkd3d_memory_transfer_queue_track_resource_locked(queue, NULL, 0);
+-    pthread_mutex_unlock(&queue->mutex);
++    astrea_stop_transfer_worker(queue);
+ 
+     pthread_join(queue->thread, NULL);
+ 
+--- a/libs/vkd3d/vkd3d_private.h
++++ b/libs/vkd3d/vkd3d_private.h
+@@ -978,6 +978,7 @@
+     struct vkd3d_memory_transfer_tracked_resource *tracked_resources;
+     size_t tracked_resource_size;
+     size_t tracked_resource_count;
++    bool astrea_stop; /* protected by mutex */
+ };
+ 
+ void vkd3d_memory_transfer_queue_cleanup(struct vkd3d_memory_transfer_queue *queue);
