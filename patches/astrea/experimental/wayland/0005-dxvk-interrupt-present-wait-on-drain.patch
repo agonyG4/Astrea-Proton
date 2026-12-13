@@ -1,0 +1,99 @@
+diff --git a/src/dxvk/dxvk_presenter.cpp b/src/dxvk/dxvk_presenter.cpp
+index d99f913..fbf1396 100644
+--- a/src/dxvk/dxvk_presenter.cpp
++++ b/src/dxvk/dxvk_presenter.cpp
+@@ -2049,6 +2049,9 @@ namespace dxvk {
+     // the swapchain before destroying it.
+     std::unique_lock lock(m_frameMutex);
+ 
++    // Only presentation pacing is cancellable. GPU completion and present
++    // fence ownership below must still be settled before destroying resources.
++    m_frameDraining.store(true, std::memory_order_relaxed);
+     m_frameDrain.wait(lock, [this] {
+       return m_frameQueuePopId == m_frameQueuePushId;
+     });
+@@ -2093,6 +2096,7 @@ namespace dxvk {
+ 
+     m_calibrationFailed = false;
+     m_calibrationWarned = false;
++    m_frameDraining.store(false, std::memory_order_relaxed);
+   }
+ 
+ 
+@@ -2181,39 +2185,44 @@ namespace dxvk {
+       // intentionally does not line up with vblank in fixed refresh rate
+       // scenarios and is done so that the application's render thread can
+       // see consistent frame pacing.
+-      bool waited = frame.targetStage && waitUntilFrameTargetTime(frame);
++      bool waited = !m_frameDraining.load(std::memory_order_relaxed)
++                 && frame.targetStage && waitUntilFrameTargetTime(frame);
+ 
+       // If we haven't waited yet, use present_wait to
+       bool isFifoMode = frame.mode == VK_PRESENT_MODE_FIFO_KHR
+                      || frame.mode == VK_PRESENT_MODE_FIFO_RELAXED_KHR;
+ 
+       if (!waited && isFifoMode && frame.result >= 0 && m_hasPresentWait) {
+-        VkResult vr;
+-
+-        if (m_hasPresentWait2) {
+-          VkPresentWait2InfoKHR waitInfo = { VK_STRUCTURE_TYPE_PRESENT_WAIT_2_INFO_KHR };
+-          waitInfo.presentId = frame.frameId;
+-          waitInfo.timeout = std::numeric_limits<uint64_t>::max();
+-
+-          vr = m_vkd->vkWaitForPresent2KHR(m_vkd->device(), m_swapchain, &waitInfo);
+-        } else {
+-          vr = m_vkd->vkWaitForPresentKHR(m_vkd->device(),
+-            m_swapchain, frame.frameId, std::numeric_limits<uint64_t>::max());
++        // A withdrawn surface may never complete its final present. Keep
++        // ordinary waits intact, but check for swapchain drain every 100 ms.
++        constexpr uint64_t PollNs = 100'000'000ull;
++        VkResult vr = VK_TIMEOUT;
++
++        while (vr == VK_TIMEOUT && !m_frameDraining.load(std::memory_order_relaxed)) {
++          if (m_hasPresentWait2) {
++            VkPresentWait2InfoKHR waitInfo = { VK_STRUCTURE_TYPE_PRESENT_WAIT_2_INFO_KHR };
++            waitInfo.presentId = frame.frameId;
++            waitInfo.timeout = PollNs;
++
++            vr = m_vkd->vkWaitForPresent2KHR(m_vkd->device(), m_swapchain, &waitInfo);
++          } else {
++            vr = m_vkd->vkWaitForPresentKHR(m_vkd->device(),
++              m_swapchain, frame.frameId, PollNs);
++          }
+         }
+ 
+         if (vr < 0 && vr != VK_ERROR_OUT_OF_DATE_KHR && vr != VK_ERROR_SURFACE_LOST_KHR)
+           Logger::err(str::format("Presenter: vkWaitForPresentKHR failed: ", vr));
+       }
+ 
+-      // Update timing feedback. There is no guarantee when data becomes available,
+-      // but if timing is disabled then we should base feedback on present_wait.
+-      updatePresentTimingFeedback(frame.frameId, frame.stageQueries);
++      // Do not turn cancelled presentation waits into timing observations.
++      // The existing signalFrame GPU-completion handshake remains authoritative.
++      if (!m_frameDraining.load(std::memory_order_relaxed)) {
++        updatePresentTimingFeedback(frame.frameId, frame.stageQueries);
+ 
+-      // If we hit the present_wait path, issue another wait to deal with lower
+-      // than native frame rate limits. We should do so *after* committing present
+-      // timings so that reported timings are reasonably close to actual vblank.
+-      if (!waited)
+-        waitUntilFrameTargetTime(frame);
++        if (!waited && !m_frameDraining.load(std::memory_order_relaxed))
++          waitUntilFrameTargetTime(frame);
++      }
+ 
+       // Wake up any thread that may be waiting for the queue to become empty
+       bool canSignal = false;
+diff --git a/src/dxvk/dxvk_presenter.h b/src/dxvk/dxvk_presenter.h
+index 2fcf95e..b06c542 100644
+--- a/src/dxvk/dxvk_presenter.h
++++ b/src/dxvk/dxvk_presenter.h
+@@ -414,6 +414,7 @@ namespace dxvk {
+     dxvk::condition_variable    m_frameCond;
+     dxvk::condition_variable    m_frameDrain;
+     dxvk::thread                m_frameThread;
++    std::atomic<bool>           m_frameDraining = { false };
+ 
+     size_t                      m_frameQueuePushId = 0u;
+     size_t                      m_frameQueuePopId = 0u;
