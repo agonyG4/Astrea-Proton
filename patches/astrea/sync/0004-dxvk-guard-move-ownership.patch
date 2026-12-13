@@ -1,0 +1,17 @@
+--- a/src/util/sync/sync_scoped.h
++++ b/src/util/sync/sync_scoped.h
+@@ -26,10 +26,13 @@
+     : m_lock(lock) { }
+ 
+     ScopedDeviceGuard(ScopedDeviceGuard&& other)
+-    : m_lock(std::exchange(m_lock, nullptr)) { }
++    : m_lock(std::exchange(other.m_lock, nullptr)) { }
+ 
+ 
+     ScopedDeviceGuard& operator = (ScopedDeviceGuard&& other) {
++      if (this == &other)
++        return *this;
++
+       unlock();
+ 
+       m_lock = std::exchange(other.m_lock, nullptr);
