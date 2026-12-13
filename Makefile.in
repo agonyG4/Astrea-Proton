@@ -62,6 +62,21 @@ CFLAGS += -ffile-prefix-map=$(CCACHE_BASEDIR)=.
 
 # Kaiser: only 64-bit PE graphics translation libraries.
 ASTREA_GRAPHICS_PROFILE ?= baseline
+# Opt-in LTO for individual 64-bit PE graphics components.
+ASTREA_LTO ?= off
+ifeq ($(ASTREA_LTO),all)
+ASTREA_LTO_TARGETS := dxvk dxvk-nvapi vkd3d-proton
+else ifeq ($(ASTREA_LTO),off)
+ASTREA_LTO_TARGETS :=
+else ifneq ($(filter $(ASTREA_LTO),dxvk dxvk-nvapi vkd3d-proton),)
+ASTREA_LTO_TARGETS := $(ASTREA_LTO)
+else
+$(error Unknown ASTREA_LTO=$(ASTREA_LTO))
+endif
+ifneq ($(words $(ASTREA_LTO)),1)
+$(error ASTREA_LTO must be exactly one profile)
+endif
+
 # Tune the host-side Wine x86_64 code independently of PE/graphics.
 ASTREA_WINE_CPU_PROFILE ?= baseline
 ifeq ($(ASTREA_WINE_CPU_PROFILE),baseline)
@@ -95,6 +110,13 @@ ifeq ($(CONTAINER),1) # inside the container
 .PHONY: astrea-graphics-profile-force
 $(OBJ)/.astrea-graphics-profile: astrea-graphics-profile-force
 	@printf '%s\n' '$(ASTREA_GRAPHICS_PROFILE)' > "$@.tmp"
+	@cmp -s "$@.tmp" "$@" || mv -f "$@.tmp" "$@"
+	@rm -f "$@.tmp"
+
+# Per-component LTO stamps keep unrelated objects reusable.
+.PHONY: astrea-lto-force
+$(OBJ)/.astrea-lto-%: astrea-lto-force
+	@printf '%s\n' '$(if $(filter $*,$(ASTREA_LTO_TARGETS)),true,false)' > "$@.tmp"
 	@cmp -s "$@.tmp" "$@" || mv -f "$@.tmp" "$@"
 	@rm -f "$@.tmp"
 

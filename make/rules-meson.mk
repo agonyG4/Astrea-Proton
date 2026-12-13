@@ -42,7 +42,7 @@ $$($(2)_SRC)/meson.build: | $$(OBJ)/.$(1)-post-source
 
 $$(OBJ)/.$(1)-$(3)-configure: $$($(2)_SRC)/meson.build
 ifneq ($(and $(filter dxvk dxvk-nvapi vkd3d-proton,$(1)),$(filter x86_64-windows,$(3)-$(4))),)
-$$(OBJ)/.$(1)-$(3)-configure: $$(OBJ)/.astrea-graphics-profile
+$$(OBJ)/.$(1)-$(3)-configure: $$(OBJ)/.astrea-graphics-profile $$(OBJ)/.astrea-lto-$(1)
 endif
 	@echo ":: configuring $(1)-$(3)..." >&2
 	rm -rf "$$($(2)_$(3)_OBJ)/meson-private/coredata.dat"
@@ -58,6 +58,7 @@ endif
 	      $$($(3)-$(4)_MESON_ARGS) \
 	      $$($(2)_MESON_ARGS) \
 	      $$($(2)_$(3)_MESON_ARGS) \
+	      $(if $(and $(filter dxvk dxvk-nvapi vkd3d-proton,$(1)),$(filter x86_64-windows,$(3)-$(4))),-Db_lto=$$(if $$(filter $(1),$$(ASTREA_LTO_TARGETS)),true,false) -Db_lto_threads=2) \
 	      $$(MESON_STRIP_ARG)
 
 	touch $$@
