@@ -1,0 +1,9 @@
+# P5 — Host memory management
+
+## P5.1 — Idle partial allocation-cache reclamation
+
+Kaiser has 16 GiB DDR4 installed, approximately 15 GiB usable Linux RAM and 15 GiB swap. At the start of this audit 8.8 GiB RAM was available; 5.1 GiB swap remained occupied; zram reported 4.81 GiB original data and 1.60 GiB resident backing. This is a desktop observation, not game memory pressure or a mandate to clear swap.
+
+DXVK staging buffers already release their owning reference on reset, with command lifetime and fence-based upload throttling managed separately. Retain that design. The shared allocation cache reclaims full lists periodically but partial free lists previously had no timed reclamation. A partial list has less than one batch of allocations (normally 256 KiB) per size class and memory type; the actual backing chunk it pins can be larger. Reclaim a partial list after two seconds without insertion, measured from the first maintenance observation. Reset its idle marker on insertion; no extra clock read on the producer path. Detach under the existing free-list mutex, release it before freeing under the already-held allocator mutex, then run existing full-list cleanup. No additional lock nesting between free/pool mutexes; producer releases cache locks before acquiring allocator mutex. Only previously returned allocations are affected. No new GPU fences, changes to resource lifetime or staging size. Partial lists were not included in full-list cache-size accounting; do not modify that accounting here.
+
+Risk: after a quiet interval, a later allocation burst may have to refill caches; real workload A/B and RAM measurement required. Savings depend on backing chunk occupancy, not simply list bytes. Included in candidate patch profiles; not installed. Exact extracted FreeList state transition fixture and SDK syntax checks in both architectures passed. Patch composition verified. The main reference build remains stopped.

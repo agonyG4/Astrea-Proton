@@ -1,0 +1,62 @@
+diff --git a/src/dxvk/dxvk_memory.cpp b/src/dxvk/dxvk_memory.cpp
+index 5df9626..7d99f8e 100644
+--- a/src/dxvk/dxvk_memory.cpp
++++ b/src/dxvk/dxvk_memory.cpp
+@@ -558,6 +558,7 @@ namespace dxvk {
+ 
+       allocation->m_nextCached = list.head;
+       list.head = allocation;
++      list.idleSince = { };
+ 
+       if (++list.size < list.capacity)
+         return nullptr;
+@@ -640,6 +641,19 @@ namespace dxvk {
+ 
+   void DxvkSharedAllocationCache::cleanupUnusedFromLockedAllocator(
+           high_resolution_clock::time_point time) {
++    // Partial lists never become reusable by other threads until full.
++    // Detach idle lists under their own lock, then release their memory
++    // without holding either shared cache lock.
++    std::array<DxvkResourceAllocation*, PoolCount> idleLists = { };
++    {
++      std::unique_lock freeLock(m_freeMutex);
++      for (uint32_t i = 0; i < PoolCount; i++)
++        idleLists[i] = m_freeLists[i].detachIdle(time);
++    }
++
++    for (auto list : idleLists)
++      m_allocator->freeCachedAllocationsLocked(list);
++
+     std::unique_lock poolLock(m_poolMutex);
+ 
+     for (auto& pool : m_pools) {
+diff --git a/src/dxvk/dxvk_memory.h b/src/dxvk/dxvk_memory.h
+index 6da8f02..5810eeb 100644
+--- a/src/dxvk/dxvk_memory.h
++++ b/src/dxvk/dxvk_memory.h
+@@ -976,6 +976,25 @@ namespace dxvk {
+       uint16_t capacity = 0u;
+ 
+       DxvkResourceAllocation* head = nullptr;
++      high_resolution_clock::time_point idleSince = { };
++
++      // Called only with m_freeMutex held. A returned list is detached.
++      DxvkResourceAllocation* detachIdle(high_resolution_clock::time_point time) {
++        if (!head)
++          return nullptr;
++
++        if (idleSince == high_resolution_clock::time_point()) {
++          idleSince = time;
++          return nullptr;
++        }
++
++        if (time - idleSince < std::chrono::seconds(2))
++          return nullptr;
++
++        size = 0u;
++        idleSince = { };
++        return std::exchange(head, nullptr);
++      }
+     };
+ 
+     struct List {
