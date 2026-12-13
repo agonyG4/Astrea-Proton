@@ -1,0 +1,30 @@
+--- a/libs/vkd3d/memory.c
++++ b/libs/vkd3d/memory.c
+@@ -292,7 +292,15 @@
+         old_value = cur_value;
+     }
+ 
+-    return new_value >= wait_value;
++    return max(new_value, old_value) >= wait_value;
++}
++
++static bool astrea_transfer_buffer_overlaps(VkDeviceSize a, VkDeviceSize as,
++        VkDeviceSize b, VkDeviceSize bs)
++{
++    if (!as || !bs)
++        return false;
++    return a <= b ? b - a < as : a - b < bs;
+ }
+ 
+ static bool vkd3d_memory_transfer_queue_transfer_overlaps(const struct vkd3d_memory_transfer_info *first, const struct vkd3d_memory_transfer_info *next)
+@@ -307,8 +315,8 @@
+         {
+             /* Check overlapping buffer writes */
+             if (curr->vk_buffer == next->vk_buffer &&
+-                    curr->vk_buffer_offset + curr->vk_buffer_size > next->vk_buffer_offset &&
+-                    next->vk_buffer_offset + next->vk_buffer_size > curr->vk_buffer_offset)
++                    astrea_transfer_buffer_overlaps(curr->vk_buffer_offset, curr->vk_buffer_size,
++                            next->vk_buffer_offset, next->vk_buffer_size))
+                 return true;
+         }
+         else if (curr->op == VKD3D_MEMORY_TRANSFER_OP_WRITE_SUBRESOURCE &&

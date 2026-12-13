@@ -1,0 +1,75 @@
+--- a/libs/vkd3d/command.c
++++ b/libs/vkd3d/command.c
+@@ -3246,6 +3246,10 @@
+     struct vkd3d_scratch_buffer *scratch;
+     unsigned int i;
+ 
++    if (!alignment || (alignment & (alignment - 1)) ||
++            size > UINT64_MAX - (alignment - 1))
++        return false;
++
+-    aligned_size = align(size, alignment);
++    aligned_size = align64(size, alignment);
+ 
+     /* Probe last block first since the others are likely full */
+@@ -3257,9 +3261,12 @@
+         if (!(memory_types & (1u << scratch->allocation.device_allocation.vk_memory_type)))
+             continue;
+ 
++        if (scratch->offset > UINT64_MAX - (alignment - 1))
++            continue;
+-        aligned_offset = align(scratch->offset, alignment);
++        aligned_offset = align64(scratch->offset, alignment);
+ 
+-        if (aligned_offset + aligned_size <= scratch->allocation.resource.size)
++        if (aligned_offset <= scratch->allocation.resource.size &&
++                aligned_size <= scratch->allocation.resource.size - aligned_offset)
+         {
+             scratch->offset = aligned_offset + aligned_size;
+ 
+@@ -18493,10 +18500,10 @@
+ 
+         if (count_buffer)
+         {
+-            if (FAILED(hr = d3d12_command_allocator_allocate_scratch_memory(list->allocator,
++            if (!d3d12_command_allocator_allocate_scratch_memory(list->allocator,
+                     VKD3D_SCRATCH_POOL_KIND_DEVICE_STORAGE,
+                     sizeof(uint32_t), sizeof(uint32_t),
+-                    ~0u, &count_allocation)))
++                    ~0u, &count_allocation))
+             {
+                 WARN("Failed to allocate count memory.\n");
+                 return;
+@@ -18639,12 +18646,12 @@
+     if (require_patch)
+     {
+         generated_ext.indirectAddress = stream_allocation.va;
+-        generated_ext.indirectAddressSize = max_command_count * signature->state_template.dgc.stride;
++        generated_ext.indirectAddressSize = (VkDeviceSize)max_command_count * signature->state_template.dgc.stride;
+     }
+     else
+     {
+         generated_ext.indirectAddress = arg_buffer->res.va + arg_buffer_offset;
+-        generated_ext.indirectAddressSize = max_command_count * signature->state_template.dgc.stride;
++        generated_ext.indirectAddressSize = (VkDeviceSize)max_command_count * signature->state_template.dgc.stride;
+     }
+ 
+     /* If we risk breaking suspend-resume, this will be no-oped out. */
+@@ -27299,7 +27306,7 @@
+ {
+     if (!d3d12_command_allocator_allocate_scratch_memory(list->allocator,
+             VKD3D_SCRATCH_POOL_KIND_DEVICE_STORAGE,
+-            max_command_count * signature->state_template.dgc.stride,
++            (VkDeviceSize)max_command_count * signature->state_template.dgc.stride,
+             sizeof(uint32_t),
+             ~0u, allocation))
+         return E_OUTOFMEMORY;
+@@ -27317,7 +27324,7 @@
+     VkGeneratedCommandsMemoryRequirementsInfoEXT info;
+     VkGeneratedCommandsPipelineInfoEXT pipeline_info;
+     VkMemoryRequirements2 memory_info;
+-    uint32_t alignment;
++    VkDeviceSize alignment;
+ 
+     memory_info.sType = VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2;
+     memory_info.pNext = NULL;
